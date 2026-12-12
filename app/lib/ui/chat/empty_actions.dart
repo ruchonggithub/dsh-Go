@@ -285,6 +285,7 @@ class SuggestionCard extends StatelessWidget {
     required this.onTap,
     this.enabled = true,
     this.showDetail = true,
+    this.detailMaxLines = 1,
   });
 
   final ChatSuggestion suggestion;
@@ -296,13 +297,55 @@ class SuggestionCard extends StatelessWidget {
   /// hear it either way.
   final bool showDetail;
 
+  /// 2 under a theme pack whose type is too wide for one line (see [SuggestionCards]).
+  final int detailMaxLines;
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
+    final scheme = theme.colorScheme;
+    final themeStyle = DshThemeStyle.of(context);
+    final cardVariant = themeStyle.components.suggestionCardStyle;
     final tint = suggestionTintColor(context, suggestion.tint);
     final detail = suggestion.detail;
-    final shape = AppShape.outlined(quietCardRim(theme), radius: AppShape.lg, width: 0.5);
+    // The pack's card radius, when it names one, replaces each variant's own step.
+    OutlinedBorder themed(Color color, double step, double width) => themeStyle.shapeFor(
+      BorderRadius.all(Radius.circular(themeStyle.shapes.cardRadius ?? themeStyle.scaleRadius(step))),
+      BorderSide(color: color, width: width),
+    );
+    final ShapeBorder shape = themeStyle.pack == null
+        ? AppShape.outlined(quietCardRim(theme), radius: AppShape.lg, width: 0.5)
+        : switch (cardVariant) {
+            ThemeSuggestionCardStyle.glass => themed(quietCardRim(theme), AppShape.lg, 0.5),
+            ThemeSuggestionCardStyle.paper => themed(
+              scheme.outlineVariant,
+              AppShape.md,
+              themeStyle.borderWidth.clamp(0.5, 2.0),
+            ),
+            ThemeSuggestionCardStyle.outlined => themed(
+              scheme.outline,
+              AppShape.md,
+              themeStyle.borderWidth.clamp(1.0, 2.0),
+            ),
+            ThemeSuggestionCardStyle.minimal => themed(Colors.transparent, AppShape.sm, 0),
+          };
+    final cardFill = switch (cardVariant) {
+      ThemeSuggestionCardStyle.glass => quietChipFill(theme),
+      ThemeSuggestionCardStyle.paper => scheme.surfaceContainerLow,
+      ThemeSuggestionCardStyle.outlined => Colors.transparent,
+      ThemeSuggestionCardStyle.minimal => Colors.transparent,
+    };
+    // Line and bare cards carry one accent: four hues read as noise without a fill to sit on.
+    final badgeFill = switch (cardVariant) {
+      ThemeSuggestionCardStyle.paper || ThemeSuggestionCardStyle.outlined => Colors.transparent,
+      ThemeSuggestionCardStyle.minimal => scheme.primary.withValues(alpha: 0.14),
+      ThemeSuggestionCardStyle.glass => tint.withValues(alpha: 0.14),
+    };
+    final iconColor = switch (cardVariant) {
+      ThemeSuggestionCardStyle.glass => tint,
+      _ => scheme.primary,
+    };
     final tap = enabled ? onTap : null;
     return Semantics(
       button: true,
@@ -313,7 +356,7 @@ class SuggestionCard extends StatelessWidget {
       child: Pressable(
         enabled: tap != null,
         child: Material(
-          color: quietChipFill(theme),
+          color: cardFill,
           shape: shape,
           clipBehavior: Clip.antiAlias,
           child: InkWell(
@@ -328,12 +371,12 @@ class SuggestionCard extends StatelessWidget {
                 children: [
                   DecoratedBox(
                     decoration: ShapeDecoration(
-                      color: tint.withValues(alpha: 0.14),
+                      color: badgeFill,
                       shape: const SquircleBorder(borderRadius: AppShape.radiusSm),
                     ),
                     child: SizedBox.square(
                       dimension: SuggestionCardMetrics.badge,
-                      child: Icon(suggestion.icon, size: SuggestionCardMetrics.glyph, color: tint),
+                      child: Icon(suggestion.icon, size: SuggestionCardMetrics.glyph, color: iconColor),
                     ),
                   ),
                   const SizedBox(width: SuggestionCardMetrics.badgeGap),
@@ -352,7 +395,7 @@ class SuggestionCard extends StatelessWidget {
                           const SizedBox(height: 1),
                           Text(
                             detail,
-                            maxLines: 1,
+                            maxLines: detailMaxLines,
                             overflow: TextOverflow.ellipsis,
                             style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary),
                           ),
@@ -397,8 +440,10 @@ class SuggestionCards extends StatelessWidget {
     return LayoutBuilder(
       builder: (context, constraints) {
         const gap = SuggestionCardMetrics.gap;
+        final preferGrid = DshThemeStyle.of(context).emptyState.suggestionsDisplay == ThemeSuggestionsDisplay.grid;
+        final minCell = preferGrid ? 128.0 : SuggestionCardMetrics.minCell;
         final cell = (constraints.maxWidth - gap) / 2;
-        final columns = cell >= SuggestionCardMetrics.minCell ? 2 : 1;
+        final columns = cell >= minCell ? 2 : 1;
         // The room beside the badge; every detail on one line, or none.
         final textWidth =
             (columns == 2 ? cell : constraints.maxWidth) -
@@ -418,7 +463,11 @@ class SuggestionCards extends StatelessWidget {
           return ok;
         }
 
-        final showDetails = suggestions.every((s) => s.detail == null || fits(s.detail!));
+        final oneLine = suggestions.every((s) => s.detail == null || fits(s.detail!));
+        // A pack's type can be wider than the app's (a mono UI font): on a phone
+        // that would drop every detail, so there they wrap once instead.
+        final wrapDetails = !oneLine && DshThemeStyle.of(context).pack != null;
+        final showDetails = oneLine || wrapDetails;
 
         Widget card(int i) {
           final s = suggestions[i];
@@ -431,6 +480,7 @@ class SuggestionCards extends StatelessWidget {
                 suggestion: s,
                 enabled: enabled,
                 showDetail: showDetails,
+                detailMaxLines: wrapDetails ? 2 : 1,
                 onTap: () => onSuggestion(s),
               ),
             ),
@@ -489,14 +539,26 @@ class TipLine extends StatefulWidget {
   State<TipLine> createState() => _TipLineState();
 }
 
-class _TipLineState extends State<TipLine> {
+class _TipLineState extends State<TipLine> with WidgetsBindingObserver {
   late int _index = widget.tips.isEmpty ? 0 : (widget.start ?? tipStart(widget.tips.length)) % widget.tips.length;
   Timer? _turn;
+  bool _tickerEnabled = true;
+  bool _routeCurrent = true;
+  bool _reduced = false;
 
   /// The longest tip's height, for the tips and layout it was measured with.
   (List<String>, Object, double)? _tallest;
 
   bool get _many => widget.tips.length > 1;
+
+  bool get _canTurn {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    return _many &&
+        _tickerEnabled &&
+        _routeCurrent &&
+        (lifecycle == null || lifecycle == AppLifecycleState.resumed) &&
+        !_reduced;
+  }
 
   double _tallestTip(BuildContext context, double width, TextStyle style) {
     final scaler = MediaQuery.textScalerOf(context);
@@ -518,8 +580,17 @@ class _TipLineState extends State<TipLine> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    _tickerEnabled = TickerMode.valuesOf(context).enabled;
+    _routeCurrent = ModalRoute.of(context)?.isCurrent ?? true;
+    _reduced = AppMotion.reduced(context);
     _schedule();
   }
 
@@ -527,21 +598,30 @@ class _TipLineState extends State<TipLine> {
   void didUpdateWidget(TipLine old) {
     super.didUpdateWidget(old);
     if (widget.tips.isNotEmpty) _index %= widget.tips.length;
-    _schedule();
+    _schedule(reset: !listEquals(old.tips, widget.tips));
   }
 
   @override
+  void didChangeAppLifecycleState(AppLifecycleState state) => _schedule();
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _turn?.cancel();
     super.dispose();
   }
 
   /// (Re)starts the wait for the next tip, or stops it where tips don't turn.
-  void _schedule() {
+  void _schedule({bool reset = false}) {
+    if (!_canTurn) {
+      _turn?.cancel();
+      _turn = null;
+      return;
+    }
+    if (!reset && _turn != null) return;
     _turn?.cancel();
-    _turn = null;
-    if (!_many || AppMotion.reduced(context)) return;
     _turn = Timer(tipDwell, () {
+      _turn = null;
       if (!mounted) return;
       _next();
     });
@@ -549,7 +629,7 @@ class _TipLineState extends State<TipLine> {
 
   void _next() {
     setState(() => _index = (_index + 1) % widget.tips.length);
-    _schedule();
+    _schedule(reset: true);
   }
 
   @override

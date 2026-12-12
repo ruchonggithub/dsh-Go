@@ -9,12 +9,14 @@
 ///   one, by a client-made id), `POST .../memories/delete`, `.../clear`.
 ///
 /// Writes carry `storeId` + `expectedRevision`; a 409 means someone else wrote
-/// first: read again, never replay with the new revision. Only HTTP carriers
-/// reach the bridge (not the relay); a 404 without a code means an older
-/// bridge. Refusals throw [DshRemoteException] `companion/<code>`.
+/// first: read again, never replay with the new revision. HTTP carriers reach
+/// the bridge; screen lines also have a typed RPC branch for relay carriers.
+/// A 404 without a code means an older bridge. Bridge refusals throw
+/// [DshRemoteException] `companion/<code>`.
 library;
 
 import 'carrier.dart';
+import 'companion_signals.dart' show companionScalarText;
 import 'connection.dart';
 import 'dsh_go_api.dart';
 import 'errors.dart';
@@ -200,6 +202,12 @@ class CompanionMemory {
     'source': source.toJson(),
     'expiresAt': expiresAt?.millisecondsSinceEpoch,
   };
+
+  void validateWrite() {
+    if (!_migrationMemory(toWrite(), stored: false)) {
+      throw const DshRemoteException('companion/invalid-request', 'Invalid companion memory', {'status': 400});
+    }
+  }
 }
 
 class CompanionMemories {
@@ -214,6 +222,154 @@ class CompanionMemories {
   final int revision;
   final int memoryRevision;
   final List<CompanionMemory> memories;
+}
+
+/// A complete v1 read that can be used to migrate, unlike the tolerant UI DTO.
+class CompanionMigrationSnapshot extends CompanionMemories {
+  const CompanionMigrationSnapshot._({
+    required super.storeId,
+    required super.revision,
+    required super.memoryRevision,
+    required super.memories,
+  });
+
+  factory CompanionMigrationSnapshot.fromJson(Object? value) {
+    final map = asMap(value);
+    final rows = map?['memories'];
+    if (map == null ||
+        map['v'] != 1 ||
+        !_migrationUuid(map['storeId']) ||
+        !_migrationInteger(map['revision']) ||
+        !_migrationInteger(map['memoryRevision']) ||
+        (map['memoryRevision']! as num) > (map['revision']! as num) ||
+        rows is! List ||
+        rows.length > 256 ||
+        !rows.every(_migrationMemory)) {
+      throw const DshProtocolException('Invalid companion migration snapshot');
+    }
+    final memories = <CompanionMemory>[];
+    for (final row in rows) {
+      final memory = CompanionMemory.fromJson(row)!;
+      memories.add(
+        CompanionMemory(
+          id: memory.id,
+          text: memory.text,
+          kind: memory.kind,
+          keywords: List.unmodifiable(memory.keywords),
+          pinned: memory.pinned,
+          source: memory.source,
+          expiresAt: memory.expiresAt,
+          createdAt: memory.createdAt,
+          updatedAt: memory.updatedAt,
+        ),
+      );
+    }
+    if (memories.map((m) => m.id.toLowerCase()).toSet().length != memories.length) {
+      throw const DshProtocolException('Duplicate companion migration memory');
+    }
+    return CompanionMigrationSnapshot._(
+      storeId: (map['storeId']! as String).toLowerCase(),
+      revision: (map['revision']! as num).toInt(),
+      memoryRevision: (map['memoryRevision']! as num).toInt(),
+      memories: List.unmodifiable(memories),
+    );
+  }
+
+  /// Advance only from the acknowledgement for our own conditional deletion.
+  CompanionMigrationSnapshot afterDeletion(String id, Object? value) {
+    final map = asMap(value);
+    final deleted = map?['deleted'];
+    if (map == null ||
+        map['v'] != 1 ||
+        map['storeId'] is! String ||
+        (map['storeId']! as String).toLowerCase() != storeId ||
+        deleted is! bool ||
+        map['revision'] != revision + (deleted ? 1 : 0) ||
+        map['memoryRevision'] != memoryRevision + (deleted ? 1 : 0)) {
+      throw const DshProtocolException('Unconfirmed companion migration deletion');
+    }
+    return CompanionMigrationSnapshot._(
+      storeId: storeId,
+      revision: revision + (deleted ? 1 : 0),
+      memoryRevision: memoryRevision + (deleted ? 1 : 0),
+      memories: List.unmodifiable(memories.where((m) => m.id.toLowerCase() != id.toLowerCase())),
+    );
+  }
+}
+
+bool _migrationUuid(Object? value) =>
+    value is String &&
+    RegExp(
+      r'^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+      caseSensitive: false,
+    ).hasMatch(value);
+
+bool _migrationInteger(Object? value) =>
+    value is num && value.isFinite && value >= 0 && value <= 9007199254740991 && value == value.truncateToDouble();
+
+bool _migrationTime(Object? value) => _migrationInteger(value) && (value! as num) <= 8640000000000000;
+
+bool _migrationText(Object? value, int limit, {bool multiline = false}) {
+  if (value is! String ||
+      value.runes.length > limit ||
+      RegExp(
+        r'^[\u0009-\u000D\u0020\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF]*$',
+      ).hasMatch(value) ||
+      RegExp(
+        multiline ? r'[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]' : r'[\u0000-\u001f\u007f]',
+      ).hasMatch(value)) {
+    return false;
+  }
+  for (var i = 0; i < value.length; i++) {
+    final unit = value.codeUnitAt(i);
+    if (unit >= 0xd800 && unit <= 0xdbff) {
+      if (++i >= value.length || value.codeUnitAt(i) < 0xdc00 || value.codeUnitAt(i) > 0xdfff) return false;
+    } else if (unit >= 0xdc00 && unit <= 0xdfff) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _migrationMemory(Object? value, {bool stored = true}) {
+  final map = asMap(value);
+  final keys = {
+    'id',
+    'kind',
+    'text',
+    'keywords',
+    'pinned',
+    'source',
+    'expiresAt',
+    if (stored) ...['createdAt', 'updatedAt'],
+  };
+  if (map == null ||
+      map.keys.toSet().difference(keys).isNotEmpty ||
+      !keys.every(map.containsKey) ||
+      !_migrationUuid(map['id']) ||
+      !const ['fact', 'preference', 'episode'].contains(map['kind']) ||
+      !_migrationText(map['text'], 512, multiline: true) ||
+      map['pinned'] is! bool ||
+      !(map['expiresAt'] == null || _migrationTime(map['expiresAt'])) ||
+      (stored &&
+          (!_migrationTime(map['createdAt']) ||
+              !_migrationTime(map['updatedAt']) ||
+              (map['createdAt']! as num) > (map['updatedAt']! as num)))) {
+    return false;
+  }
+  final keywords = map['keywords'];
+  final source = asMap(map['source']);
+  return keywords is List &&
+      keywords.length <= 8 &&
+      keywords.every((k) => _migrationText(k, 24)) &&
+      source != null &&
+      const ['manual', 'user-confirmed'].contains(source['kind']) &&
+      source.keys.every(const {'kind', 'sessionId', 'messageId'}.contains) &&
+      ['sessionId', 'messageId'].every(
+        (key) =>
+            !source.containsKey(key) ||
+            (source[key] is String && (source[key]! as String).length <= 128 && _migrationText(source[key], 128)),
+      );
 }
 
 DateTime? _time(Object? value) {
@@ -231,7 +387,11 @@ class CompanionPromptCapability {
     this.profileAccepted,
     this.memoryMode = 'query',
     this.memoryEpoch,
-  });
+    this.phoneMemory = false,
+    int? phoneMemoryVersion,
+    this.selectedPage = false,
+    this.chatUsage = false,
+  }) : phoneMemoryVersion = phoneMemoryVersion ?? (phoneMemory ? 2 : 0);
   final String instanceId;
   final String sessionId;
   final int profileRevision;
@@ -245,6 +405,20 @@ class CompanionPromptCapability {
   /// Host-owned memory generation, when advertised. Clients may suppress an
   /// unnecessary query but cannot grant or restore memory using this value.
   final int? memoryEpoch;
+
+  /// The runtime can attach the phone's already selected block to this
+  /// request without writing it into the Session or system projections.
+  final bool phoneMemory;
+
+  /// v3 preserves the phone's selected layers and source labels, and supports deviceContext.
+  final int phoneMemoryVersion;
+
+  /// This bridge accepts a shared page in the matching request-only sidecar.
+  final bool selectedPage;
+
+  /// Owner-only observations for marked ordinary chat calls. This is not
+  /// complete billing coverage for background, compaction, or other agents.
+  final bool chatUsage;
 
   static CompanionPromptCapability? fromJson(Object? value) {
     final map = asMap(value);
@@ -262,7 +436,14 @@ class CompanionPromptCapability {
         revision == null ||
         revision < 0 ||
         revision > 9007199254740991 ||
-        (memoryMode != 'query' && memoryMode != 'automatic') ||
+        (memoryMode != 'query' && memoryMode != 'automatic' && memoryMode != 'phone') ||
+        (map.containsKey('phoneMemory') && map['phoneMemory'] is! bool) ||
+        (map.containsKey('phoneMemoryVersion') &&
+            (map['phoneMemory'] != true ||
+                map['phoneMemoryVersion'] is! int ||
+                (map['phoneMemoryVersion'] as int) < 2)) ||
+        (map.containsKey('chatUsage') && map['chatUsage'] is! bool) ||
+        (memoryMode == 'phone' && map['phoneMemory'] != true) ||
         (map.containsKey('memoryEpoch') &&
             (memoryEpoch == null || memoryEpoch < 0 || memoryEpoch > 9007199254740991)) ||
         (map.containsKey('profileAccepted') && map['profileAccepted'] is! bool)) {
@@ -275,6 +456,10 @@ class CompanionPromptCapability {
       profileAccepted: map['profileAccepted'] as bool?,
       memoryMode: memoryMode!,
       memoryEpoch: memoryEpoch,
+      phoneMemory: map['phoneMemory'] == true,
+      phoneMemoryVersion: map['phoneMemoryVersion'] as int?,
+      selectedPage: map['selectedPage'] == true,
+      chatUsage: map['chatUsage'] == true,
     );
   }
 }
@@ -380,6 +565,166 @@ extension CompanionApi on DshClient {
     return _promptCapability(path, response, sessionId);
   }
 
+  /// Keep an already spoken screen line in its bound conversation, without
+  /// another model request. Only a pre-admission schema refusal permits sending
+  /// the original five fields to an older bridge. [canRetry] rechecks that
+  /// the caller still owns this delivery after the refusal arrives. [retryText]
+  /// can supply corrected words, or null when the original has left history.
+  Future<void> appendCompanionScreenLine({
+    required String sessionId,
+    required String id,
+    required String text,
+    required int saidAtUtc,
+    required ModelSelection source,
+    String? saw,
+    bool Function()? canRetry,
+    String? Function()? retryText,
+  }) async {
+    if (saw != null && (saw.runes.length > 20 || saw.contains('\u0000') || !companionScalarText(saw, controls: true))) {
+      throw ArgumentError.value(saw, 'saw');
+    }
+    final line = <String, Object?>{
+      'sessionId': sessionId,
+      'id': id,
+      'text': text,
+      if (saw != null && saw.isNotEmpty) 'saw': saw,
+      'saidAtUtc': saidAtUtc,
+      'source': {'provider': source.provider, 'model': source.model},
+    };
+    bool prepareRetry() {
+      if (!(canRetry?.call() ?? true)) return false;
+      if (retryText != null) {
+        final words = retryText();
+        if (words == null) return false;
+        line['text'] = words;
+      }
+      line.remove('saw');
+      return true;
+    }
+    if (!canReachDshGo) {
+      // No ordinary prompt fields: an older codec must reject this branch
+      // before it could admit a user message or start a model turn.
+      Future<Object?> append() => rpc.call('session/prompt', {
+        'request': {'kind': 'companion-screen-line', ...line},
+      }, const Duration(seconds: 8));
+      try {
+        await append();
+      } on DshRemoteException catch (error) {
+        if (!line.containsKey('saw') ||
+            !const {'gateway/arguments-invalid', 'gateway/input-invalid'}.contains(error.code) ||
+            !prepareRetry()) {
+          rethrow;
+        }
+        await append();
+      }
+      return;
+    }
+    const path = '$dshGoCompanionPath/screen-lines';
+    var response = await _bridge.postJson(path, line, timeout: const Duration(seconds: 8));
+    if (line.containsKey('saw') && response.statusCode == 400 && response.contentType == 'application/json' &&
+        _codeOf(response) == 'companion/invalid-request' && prepareRetry()) {
+      // The old bridge rejects unknown fields before it resolves the Agent or admits the line.
+      response = await _bridge.postJson(path, line, timeout: const Duration(seconds: 8));
+    }
+    if (response.statusCode != 200 && response.statusCode != 202) throw companionHttpError(path, response);
+    if (asMap(tryDecodeJson(response.text))?['status'] == 'dropped') {
+      throw const DshRemoteException('companion/screen-line-dropped', 'Companion screen line was dropped');
+    }
+  }
+
+  /// Bind a clean room to the phone archive before it can receive screen lines.
+  /// No user request, context lease or usage receipt is prepared. False means
+  /// an older bridge/engine or relay; other failures throw for caller policy.
+  Future<bool> bindCompanionPhoneMemory({
+    required String sessionId,
+    required String archiveId,
+    required int controlRevision,
+    required int historyAfterSeq,
+  }) => _postPhoneMemoryBinding(
+    '$dshGoCompanionPath/phone-memory/bind',
+    sessionId: sessionId,
+    archiveId: archiveId,
+    controlRevision: controlRevision,
+    historyAfterSeq: historyAfterSeq,
+  );
+
+  /// Explicitly adopt an existing full-mode companion session into the phone
+  /// archive so it can continue receiving phone memory across restarts. When
+  /// [ifUnowned] is true, the bridge refuses to overwrite an existing different
+  /// phone ownership (used for automatic pre-1.7.0 legacy adoption). False
+  /// means an older bridge/engine or relay; other failures throw for caller policy.
+  Future<bool> rebindCompanionPhoneMemory({
+    required String sessionId,
+    required String archiveId,
+    required int controlRevision,
+    required int historyAfterSeq,
+    bool ifUnowned = false,
+  }) => _postPhoneMemoryBinding(
+    '$dshGoCompanionPath/phone-memory/rebind',
+    sessionId: sessionId,
+    archiveId: archiveId,
+    controlRevision: controlRevision,
+    historyAfterSeq: historyAfterSeq,
+    ifUnowned: ifUnowned,
+  );
+
+  Future<bool> _postPhoneMemoryBinding(
+    String path, {
+    required String sessionId,
+    required String archiveId,
+    required int controlRevision,
+    required int historyAfterSeq,
+    bool ifUnowned = false,
+  }) async {
+    if (!canReachDshGo) return false;
+    final expected = <String, Object?>{
+      'sessionId': sessionId,
+      'archiveId': archiveId,
+      'controlRevision': controlRevision,
+      'historyAfterSeq': historyAfterSeq,
+    };
+    final payload = <String, Object?>{...expected, if (ifUnowned) 'ifUnowned': true};
+    final response = await _bridge.postJson(path, payload, timeout: const Duration(seconds: 8));
+    final code = _codeOf(response);
+    if (response.statusCode == 404 && (code == null || code == 'route-not-found' || code == 'companion/not-found') ||
+        response.statusCode == 409 && code == 'companion/phone-memory-unsupported') {
+      return false;
+    }
+    if (response.statusCode != 200) throw companionHttpError(path, response);
+    final body = asMap(tryDecodeJson(response.text));
+    if (response.contentType != 'application/json' || body == null ||
+        expected.entries.any((entry) => body[entry.key] != entry.value)) {
+      throw const DshProtocolException('Unconfirmed companion phone memory binding');
+    }
+    return true;
+  }
+
+  /// Restore a replaced companion session without changing the Host default.
+  /// An old bridge or relay can already have the desired default. If it does
+  /// not, keep the requested model for a later retry on an upgraded host.
+  Future<void> restoreCompanionSessionModel(String sessionId, ModelSelection model) async {
+    bool same(ModelSelection? selected) =>
+        selected?.provider == model.provider &&
+        selected?.model == model.model &&
+        selected?.reasoningEffort == model.reasoningEffort;
+    if (canReachDshGo) {
+      const path = '$dshGoCompanionPath/restore-model';
+      final response = await _bridge.postJson(path, {'sessionId': sessionId, 'model': model.toJson()});
+      if (response.statusCode == 200) {
+        final body = asMap(tryDecodeJson(response.text));
+        if (body?['sessionId'] == sessionId && same(ModelSelection.fromJson(body?['model']))) return;
+        throw const DshProtocolException('Unconfirmed companion model restoration');
+      }
+      if (response.statusCode != 404 || (_codeOf(response) != null && _codeOf(response) != 'companion/not-found')) {
+        throw companionHttpError(path, response);
+      }
+    }
+    final projection = await projections(sessionId);
+    if (projection == null) throw const DshRemoteException('session/not-found', 'Missing companion session');
+    if (same(projection.nextModel ?? (await listModels()).defaultSelection)) return;
+    throw const DshRemoteException('companion/model-restore-unavailable', 'Select the previous model on this host');
+  }
+
   /// Send the pure App plan's update, then prompt with the SAME requestId.
   /// Retry an uncertain HTTP outcome with identical bytes/id; never a new id.
   /// The acknowledgement prepares context; it is not a human user/message
@@ -432,6 +777,26 @@ extension CompanionApi on DshClient {
     const path = '$dshGoCompanionPath/memories';
     final response = await _bridge.get(path, timeout: timeout);
     return _memories(path, response);
+  }
+
+  Future<CompanionMigrationSnapshot> companionMemoriesForMigration({
+    Duration timeout = const Duration(seconds: 8),
+  }) async {
+    const path = '$dshGoCompanionPath/memories';
+    final response = await _bridge.get(path, timeout: timeout);
+    if (response.statusCode != 200) throw companionHttpError(path, response);
+    return CompanionMigrationSnapshot.fromJson(tryDecodeJson(response.text));
+  }
+
+  Future<CompanionMigrationSnapshot> deleteMigratedCompanionMemory(CompanionMigrationSnapshot read, String id) async {
+    const path = '$dshGoCompanionPath/memories/delete';
+    final response = await _bridge.postJson(path, {
+      'storeId': read.storeId,
+      'expectedRevision': read.revision,
+      'id': id,
+    }, timeout: const Duration(seconds: 8));
+    if (response.statusCode != 200) throw companionHttpError(path, response);
+    return read.afterDeletion(id, tryDecodeJson(response.text));
   }
 
   /// Adds [memory], or replaces the one with its id. Returns the new revision.

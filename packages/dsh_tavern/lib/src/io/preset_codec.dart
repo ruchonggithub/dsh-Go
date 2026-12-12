@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../json_copy.dart';
 import '../preset_library.dart';
 import '../prompt/preset.dart';
 
@@ -25,8 +26,8 @@ final class DecodedPreset {
 /// Reads native ST JSON and the MIT dsh-preset-enhance version 1 envelope.
 /// Format reference: bychv/dsh-preset-enhance commit
 /// a7717ddc76f3985cf6a71ac6ee463911886b15a5, PRESET_FORMAT.md.
-/// ADDENDUM-04 requires our default target to be content; the reference
-/// plugin's implicit reasoning target is deliberately not inherited.
+/// Default target is `content`; the reference plugin's implicit `reasoning`
+/// target is deliberately not inherited.
 final class PresetCodec {
   const PresetCodec();
 
@@ -429,7 +430,7 @@ Map<String, Object?> _jsonCopy(Map<String, Object?> value) {
   }
 }
 
-Map<String, Object?> _copy(Map<String, Object?> value) => jsonDecode(jsonEncode(value)) as Map<String, Object?>;
+Map<String, Object?> _copy(Map<String, Object?> value) => copyJsonObject(value);
 
 bool _sameJson(Object? left, Object? right) {
   if (left is Map<String, Object?> && right is Map<String, Object?>) {

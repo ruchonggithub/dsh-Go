@@ -1,4 +1,4 @@
-// A tavern character's Live2D model (docs/design/roleplay-ui.md §4: a
+// A tavern character's Live2D model (docs/design/roleplay.md: a
 // character with a Live2D pack is drawn with it, on the companion's stage).
 // One pack per character, kept the way the companion room keeps hers
 // (CompanionPackStore), and drawn by her stage without the room around it
@@ -61,6 +61,8 @@ Future<CompanionPackStore> tavernLive2dStore(
   // Any ID as a folder name, nothing that climbs out.
   Directory('${(await root()).path}/${base64Url.encode(utf8.encode(characterId)).replaceAll('=', '')}'),
   expectedRuntime: expectedRuntime,
+  // One model per card: a new one replaces the old.
+  shelve: false,
 );
 
 /// The character's installed pack; null for none (or no storage to look in).

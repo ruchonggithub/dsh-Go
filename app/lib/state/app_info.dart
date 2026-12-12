@@ -1,4 +1,5 @@
 import '../l10n/l10n.dart';
+import '../update/update_config.dart' show updateMirrorOrigin, updateRepo;
 
 /// Build-time app metadata.
 ///
@@ -6,7 +7,7 @@ import '../l10n/l10n.dart';
 /// constant kept in sync with `pubspec.yaml` (checked by tooling tests). Release builds can
 /// override it with `--dart-define=DSH_APP_VERSION=1.2.0+7`.
 abstract final class AppInfo {
-  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '1.2.0-13+1');
+  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '1.8.2-1+1');
 
   /// "1.0.0 (1)" for display.
   static String get displayVersion {
@@ -29,7 +30,9 @@ abstract final class AppInfo {
   /// The line under the brand mark on the welcome page.
   static String get slogan => appL10n.appSlogan;
 
-  /// This fork's project page and release repository, separate from upstream.
+  /// The original DSH Go author and their personal profiles, not project pages.
+  // This fork: who maintains it, and where it lives. The About page and the
+  // community links name the fork first and credit upstream under it.
   static const forkAuthor = 'ruchonggithub';
   static const forkAuthorGithubUrl = 'https://github.com/$forkAuthor';
   static const repository = '$forkAuthor/dsh-Go';
@@ -37,13 +40,20 @@ abstract final class AppInfo {
   static const upstreamRepository = 'ccch1mneyyy/dsh-go';
   static const upstreamRepositoryUrl = 'https://github.com/$upstreamRepository';
 
-  /// The original DSH Go author and their personal profiles, not project pages.
   static const author = 'ccch1mneyyy';
+  static const authorWebsiteHost = 'chimneys.ai';
+  static const authorWebsiteUrl = 'https://chimneys.ai';
   static const authorBilibiliName = 'ccchimneyyy';
   static const authorBilibiliUrl = 'https://b23.tv/9WBns6Y';
   static const authorXHandle = '@cccch1mneyyyy';
   static const authorXUrl = 'https://x.com/cccch1mneyyyy';
   static const authorGithubUrl = 'https://github.com/ccch1mneyyy';
+
+  // Upstream's project pages, shown on the official-channels page.
+  static const officialRepoHost = 'github.com';
+  static const officialRepoUrl = 'https://$officialRepoHost/ccch1mneyyy/dsh-go';
+  static const officialWebsiteHost = 'go.dshtui.com';
+  static const officialWebsiteUrl = 'https://$officialWebsiteHost';
 
   static const deepseekPlatform = 'https://platform.deepseek.com/api_keys';
   static const remoteConsole = 'https://dsh.r2049.cn/app';

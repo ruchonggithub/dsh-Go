@@ -4,7 +4,7 @@ import java.io.File
 import java.nio.file.Files
 
 /**
- * The opt-in tawcroot launch: the same prepared PRoot command, run by tawc's
+ * The default launch where available: the same prepared PRoot command, run by tawc's
  * libtawcroot.so (seccomp + SIGSYS path translation, no ptrace). The guest tree
  * and command are unchanged; hard links live in a store next to the rootfs
  * ([TawcrootLinks] turns them back into files before PRoot or Direct run).
@@ -111,8 +111,15 @@ object TawcrootLaunch {
         check(!Files.isSymbolicLink(dir.toPath()) && (dir.isDirectory || dir.mkdirs())) { "tawcroot: cannot create ${dir.name}" }
         for ((name, target) in view.links) {
             val link = File(dir, name).toPath()
+            val expected = File(target).toPath()
+            val existing = try {
+                if (Files.isSymbolicLink(link)) Files.readSymbolicLink(link) else null
+            } catch (_: Exception) {
+                null
+            }
+            if (existing == expected) continue
             Files.deleteIfExists(link)
-            Files.createSymbolicLink(link, File(target).toPath())
+            Files.createSymbolicLink(link, expected)
         }
     }
 

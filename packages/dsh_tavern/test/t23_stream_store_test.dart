@@ -97,6 +97,29 @@ void main() {
     store.endStreamingWrites();
   });
 
+  test('chat commits retain body-only identity without publishing rolled-back edits', () async {
+    final commits = <({String chatId, bool bodyOnly})>[];
+    final legacy = <String>[];
+    final subscription = store.chatCommits.listen(commits.add);
+    final legacySubscription = store.changes.listen(legacy.add);
+    store.beginStreamingWrites();
+    store.writeStreamingBody(chat, node.nodeId, text: 'draft');
+    store.endStreamingWrites();
+    expect(
+      () => store.transaction<void>(() {
+        store.updateChat(chat, title: 'rolled back');
+        throw StateError('fixture');
+      }),
+      throwsStateError,
+    );
+    store.updateMessage(chat, node.nodeId, text: 'complete');
+    await Future<void>.delayed(Duration.zero);
+    expect(commits, [(chatId: chat, bodyOnly: true), (chatId: chat, bodyOnly: false)]);
+    expect(legacy, [chat, chat]);
+    await subscription.cancel();
+    await legacySubscription.cancel();
+  });
+
   test('metadata usage and original-only edits neither index nor promote a draft', () {
     store.updateMessage(chat, node.nodeId, extra: {'keep': 'metadata'});
     store.updateMessage(chat, node.nodeId, usage: const TavernUsage(completionTokens: 3));
@@ -331,6 +354,32 @@ void main() {
     store = ChatStore.fromDatabase(database);
     expect(_events(database, 'text'), [2]);
     expect(_sync(database), 2);
+  });
+
+  test('reopen promotes a surviving checkpoint and purges a marked checkpoint in the same chat', () async {
+    final removed = store.append(
+      chat,
+      parentId: node.nodeId,
+      role: TavernRole.character,
+      speaker: 'Speaker',
+      text: 'removedoriginal',
+    );
+    store.beginStreamingWrites();
+    store.writeStreamingBody(chat, node.nodeId, text: 'survivingdraft');
+    store.writeStreamingBody(chat, removed.nodeId, text: 'removeddraft');
+    store.endStreamingWrites();
+    store.softDeleteFrom(chat, removed.nodeId);
+
+    await store.close();
+    database = sqlite3.open(path);
+    store = ChatStore.fromDatabase(database);
+    expect(store.message(chat, node.nodeId).text, 'survivingdraft');
+    expect(() => store.message(chat, removed.nodeId), throwsStateError);
+    expect(_matches(database, 'survivingdraft'), [node.nodeId]);
+    expect(_matches(database, 'removedoriginal'), isEmpty);
+    expect(_matches(database, 'removeddraft'), isEmpty);
+    expect(database.select('SELECT id FROM nodes WHERE id = ?', [removed.nodeId]), isEmpty);
+    _integrity(database);
   });
 
   test('recovery failure rolls back body index and evidence clearing before open returns', () async {

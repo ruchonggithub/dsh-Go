@@ -24,7 +24,6 @@ import '../settings/settings_widgets.dart';
 import '../share/share_export.dart' show shareExporterProvider;
 import '../share/share_gallery.dart' show shareImagesSettled;
 import '../shell/page_frame.dart';
-import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import 'tavern_chat_files.dart' show tavernChatSinkProvider, tavernChatFileName;
 import 'tavern_ink.dart';
@@ -87,21 +86,10 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
     });
   }
 
-  String get _you =>
-      ref.read(tavernPersonaSelectionProvider(widget.chatId)).value?.persona?.name ?? context.l10n.tavernYou;
-
   String get _bookTitle {
     final typed = _title.text.trim();
     return typed.isEmpty ? context.l10n.tavernStorybookDefaultTitle(widget.character) : typed;
   }
-
-  TavernStory _story() => TavernStory.of(
-    _messages ?? const [],
-    title: _bookTitle,
-    byline: context.l10n.tavernStorybookByline(widget.character, _you),
-    you: _you,
-    cover: _cover,
-  );
 
   /// Runs one export; says when it didn't work.
   Future<void> _run(Future<void> Function() job, {String? done}) async {
@@ -119,9 +107,8 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
     }
   }
 
-  void _epub() {
+  void _epub(TavernStory story) {
     final l10n = context.l10n;
-    final story = _story();
     final words = TavernBookWords(
       language: Localizations.localeOf(context).languageCode == 'zh' ? 'zh-CN' : 'en',
       contents: l10n.tavernStorybookContents,
@@ -138,8 +125,7 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
     );
   }
 
-  void _text() {
-    final story = _story();
+  void _text(TavernStory story) {
     final text = buildTavernStoryText(story, madeWith: context.l10n.tavernStorybookMadeWith);
     unawaited(
       _run(
@@ -156,10 +142,10 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
       _run(() async {
         final png = await _capture();
         final exporter = ref.read(shareExporterProvider);
-        final file = await exporter.write(png);
         if (save) {
-          await exporter.save(file);
+          await exporter.save(png);
         } else {
+          final file = await exporter.write(png);
           await exporter.share(file);
         }
       }, done: save ? saved : null),
@@ -191,7 +177,11 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final messages = _messages;
-    if (messages == null) {
+    final credit = ref.watch(
+      tavernPersonaSelectionProvider(widget.chatId)
+          .select((s) => (pending: s.isLoading && !s.hasValue, name: s.value?.persona?.name)),
+    );
+    if (messages == null || credit.pending) {
       return AppPage.list(
         title: l10n.tavernStorybook,
         children: const [
@@ -202,11 +192,18 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
         ],
       );
     }
+    final you = credit.name ?? l10n.tavernYou;
     // Rebuilt as the title is typed, so the card's heading follows it.
     return ListenableBuilder(
       listenable: _title,
       builder: (context, _) {
-        final story = _story();
+        final story = TavernStory.of(
+          messages,
+          title: _bookTitle,
+          byline: l10n.tavernStorybookByline(widget.character, you),
+          you: you,
+          cover: _cover,
+        );
         final empty = story.lines.isEmpty;
         final shown = story.lines.length <= _excerpt ? story.lines : story.lines.sublist(story.lines.length - _excerpt);
         // One column, built whole: the card must exist (to be captured) however
@@ -229,6 +226,9 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
                           textInputAction: TextInputAction.done,
                           decoration: InputDecoration(
                             hintText: l10n.tavernStorybookDefaultTitle(widget.character),
+                            // The text starts where the rows' titles below do.
+                            isDense: true,
+                            contentPadding: const EdgeInsets.symmetric(vertical: 14),
                             border: InputBorder.none,
                             enabledBorder: InputBorder.none,
                             focusedBorder: InputBorder.none,
@@ -244,15 +244,13 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
                     children: [
                       SettingsTile(
                         key: const ValueKey('tavern-book-epub'),
-                        icon: AppIcons.bookmark,
                         title: l10n.tavernStorybookEpub,
-                        onTap: empty || _busy ? null : _epub,
+                        onTap: empty || _busy ? null : () => _epub(story),
                       ),
                       SettingsTile(
                         key: const ValueKey('tavern-book-text'),
-                        icon: AppIcons.shareText,
                         title: l10n.tavernStorybookText,
-                        onTap: empty || _busy ? null : _text,
+                        onTap: empty || _busy ? null : () => _text(story),
                       ),
                     ],
                   ),
@@ -274,14 +272,12 @@ class _TavernStorybookPageState extends ConsumerState<TavernStorybookPage> {
                       ),
                       SettingsTile(
                         key: const ValueKey('tavern-book-save'),
-                        icon: AppIcons.save,
                         title: l10n.tavernStorybookSave,
                         chevron: false,
                         onTap: empty || _busy ? null : () => _image(save: true),
                       ),
                       SettingsTile(
                         key: const ValueKey('tavern-book-share'),
-                        icon: AppIcons.shareImage,
                         title: l10n.tavernStorybookShare,
                         chevron: false,
                         onTap: empty || _busy ? null : () => _image(save: false),

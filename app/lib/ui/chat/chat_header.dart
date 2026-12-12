@@ -12,11 +12,15 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/agents_state.dart' show headerAgentsProvider;
 import '../../state/header_schedule_state.dart';
+import '../../state/sessions_state.dart' show currentSessionProvider;
 import '../agents/header_agents.dart';
 import '../common/fluid_bits.dart';
+import '../common/progressive_blur.dart';
 import '../common/smooth_size.dart';
 import '../common/status_dot.dart';
+import '../common/text_scramble.dart';
 import '../shell/adaptive/adaptive_scaffold.dart' show AdaptiveChrome;
 import '../shell/adaptive/detail_panel_keys.dart';
 import '../theme/app_icons.dart';
@@ -53,18 +57,24 @@ class ChatHeader extends ConsumerStatefulWidget {
     super.key,
     required this.title,
     required this.status,
+    this.sessionStatus,
     this.detail,
     this.trailing,
     this.onOpenDrawer,
+    this.back,
     this.onTitleTap,
     this.onNewChat,
+    this.onCall,
     this.scrolledUnder,
   });
 
   final String title;
   final HeaderStatus status;
 
-  /// What follows the status under the title (a phone: the workspace). Shortens first.
+  /// Session activity or sync state, separate from the remote link status.
+  final HeaderStatus? sessionStatus;
+
+  /// What follows the status under the title when no session status is shown. Shortens first.
   final String? detail;
 
   /// 右侧件(模型胶囊 [ModelChip])。需要传 `grouped: true` 与顶栏共享一次
@@ -72,8 +82,14 @@ class ChatHeader extends ConsumerStatefulWidget {
   /// Null: the title has the room.
   final Widget? trailing;
   final VoidCallback? onOpenDrawer;
+
+  /// Set when the chat was opened over another page: 「‹」 back to it.
+  final HeaderBack? back;
   final VoidCallback? onTitleTap;
   final VoidCallback? onNewChat;
+
+  /// 「语音通话」 with this conversation; the key sits before 新对话's.
+  final VoidCallback? onCall;
 
   /// Whether content has scrolled under the bar, 0..1. Drives the top fade:
   /// at rest the page is one clean surface, the fade only appears once there is
@@ -125,10 +141,13 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
+    final themeStyle = DshThemeStyle.of(context);
+    final headerButtonStyle = themeStyle.headerGlass(colors);
     final top = MediaQuery.paddingOf(context).top;
     final barHeight = ChatHeader.barHeightOf(context);
     final pillHeight = ChatHeader.pillHeightOf(context);
-    final titleStyle = theme.textTheme.titleSmall?.copyWith(fontSize: 15, height: 1.3);
+    final baseTitleStyle = theme.textTheme.titleSmall?.copyWith(fontSize: 15, height: 1.3);
+    final titleStyle = baseTitleStyle == null ? null : themeStyle.headerTitleTextStyle(baseTitleStyle);
     final statusStyle = theme.textTheme.labelSmall?.copyWith(fontSize: 11, height: 1.25);
     final titleFloor = _titleFloor(context, statusStyle);
     // The schedule clock widens the pill by this much over its plain right
@@ -138,7 +157,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
     // Wide windows: next to the rail (it has its own ≡) the key goes, and ≡
     // says what it does there (fold or unfold the list).
     final chrome = AdaptiveChrome.maybeOf(context);
-    // The stack is only as tall as the bar; the fade runs 12dp past it, so it
+    // The stack is only as tall as the bar; the fade runs 14dp past it, so it
     // must not clip (a clipped fade is a hard line right under the pills).
     return Stack(
       clipBehavior: Clip.none,
@@ -151,8 +170,39 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
               ? const SizedBox.shrink()
               : ValueListenableBuilder<double>(
                   valueListenable: widget.scrolledUnder!,
-                  builder: (context, t, child) => Opacity(opacity: t, child: child),
-                  child: TopFade(height: top + barHeight + 12),
+                  builder: (context, t, child) {
+                    if (t <= 0) return const SizedBox.shrink();
+                    final fadeHeight = top + barHeight + 24;
+                    final feather = math.min(fadeHeight, 56.0);
+                    final blurHeight = math.min(fadeHeight, feather + 6.0);
+                    final blurTop = fadeHeight - blurHeight;
+                    return SizedBox(
+                      height: fadeHeight,
+                      child: Stack(
+                        fit: StackFit.expand,
+                        children: [
+                          // Align ProgressiveBlur 1:1 with TopFade's visible feather zone
+                          // (+6dp tucked behind the solid status-bar veil) and keep it
+                          // outside Opacity so BackdropFilter samples the chat pass directly.
+                          Positioned(
+                            top: blurTop,
+                            left: 0,
+                            right: 0,
+                            height: blurHeight,
+                            child: ProgressiveBlur(
+                              key: const ValueKey('chat-top-progressive-blur'),
+                              direction: AxisDirection.up,
+                              height: blurHeight,
+                              maxSigma: 8,
+                              intensity: t,
+                            ),
+                          ),
+                          Opacity(opacity: t, child: child),
+                        ],
+                      ),
+                    );
+                  },
+                  child: TopFade(height: top + barHeight + 24, feather: math.min(top + barHeight + 24, 56.0)),
                 ),
         ),
         Padding(
@@ -167,6 +217,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                 children: [
                   // A subagent conversation shows 「‹ 上级对话」 here.
                   HeaderLeadSlot(
+                    back: widget.back,
                     menu: !(chrome?.showsMenuKey ?? true)
                         ? const SizedBox.shrink()
                         : SizedBox.square(
@@ -174,6 +225,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                             dimension: 44,
                             child: GlassSurface(
                               tier: GlassTier.chrome,
+                              style: headerButtonStyle,
                               circle: true,
                               grouped: true,
                               onTap: widget.onOpenDrawer,
@@ -189,6 +241,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                     hint: widget.onTitleTap == null ? null : l10n.chatViewChatDetails,
                     child: GlassSurface(
                       tier: GlassTier.chrome,
+                      style: headerButtonStyle,
                       stadium: true,
                       grouped: true,
                       onTap: widget.onTitleTap,
@@ -216,7 +269,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                   mainAxisAlignment: MainAxisAlignment.center,
                                   crossAxisAlignment: CrossAxisAlignment.start,
                                   children: [
-                                    HeaderTitleText(widget.title, style: titleStyle),
+                                    _ChatHeaderTitle(widget.title, style: titleStyle),
                                     _StatusLine(
                                       status: Row(
                                         mainAxisSize: MainAxisSize.min,
@@ -235,8 +288,15 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                           ),
                                         ],
                                       ),
-                                      detail: switch (widget.detail) {
-                                        final detail? => FluidTextSwap(
+                                      detail: switch ((widget.sessionStatus, widget.detail)) {
+                                        (final session?, _) => _StatusLabel(
+                                          status: session,
+                                          prefix: ' · ',
+                                          style: statusStyle?.copyWith(
+                                            color: session.tone == StatusTone.warn ? dsh.warning : dsh.textTertiary,
+                                          ),
+                                        ),
+                                        (_, final detail?) => FluidTextSwap(
                                           value: detail,
                                           child: Text(
                                             ' · $detail',
@@ -245,7 +305,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                             style: statusStyle?.copyWith(color: dsh.textTertiary),
                                           ),
                                         ),
-                                        null => const SizedBox.shrink(),
+                                        _ => const SizedBox.shrink(),
                                       },
                                     ),
                                   ],
@@ -267,11 +327,35 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                       null => null,
                     },
                   ),
-                  // Mirrors the menu key; gone on the new-chat screen. On a
-                  // wide window the key that unfolds 对话详情 follows it.
+                  // 语音通话, then 新对话: it mirrors the menu key and is gone on
+                  // the new-chat screen. On a wide window the key that unfolds
+                  // 对话详情 follows them.
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
+                      SmoothSize(
+                        duration: AppMotion.of(context, AppMotion.quick),
+                        child: widget.onCall == null
+                            ? const SizedBox.shrink()
+                            : Padding(
+                                padding: const EdgeInsets.only(left: HeaderTrailingSlot.gap),
+                                child: SizedBox.square(
+                                  key: const ValueKey('chat-call'),
+                                  dimension: 44,
+                                  child: GlassSurface(
+                                    tier: GlassTier.chrome,
+                                    style: headerButtonStyle,
+                                    circle: true,
+                                    grouped: true,
+                                    onTap: widget.onCall,
+                                    child: Tooltip(
+                                      message: l10n.speechCallTile,
+                                      child: Center(child: Icon(AppIcons.call, size: 21, color: colors.onSurface)),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                      ),
                       SmoothSize(
                         duration: AppMotion.of(context, AppMotion.quick),
                         child: widget.onNewChat == null
@@ -283,6 +367,7 @@ class _ChatHeaderState extends ConsumerState<ChatHeader> {
                                   dimension: 44,
                                   child: GlassSurface(
                                     tier: GlassTier.chrome,
+                                    style: headerButtonStyle,
                                     circle: true,
                                     grouped: true,
                                     onTap: widget.onNewChat,
@@ -680,10 +765,7 @@ class _RenderStatusLine extends RenderBox
     final (status, detail) = _measure(constraints, ChildLayoutHelper.layoutChild);
     size = _sizeOf(constraints, status, detail);
     (firstChild!.parentData! as _StatusLineParentData).offset = Offset(0, (size.height - status.height) / 2);
-    (lastChild!.parentData! as _StatusLineParentData).offset = Offset(
-      status.width,
-      (size.height - detail.height) / 2,
-    );
+    (lastChild!.parentData! as _StatusLineParentData).offset = Offset(status.width, (size.height - detail.height) / 2);
   }
 
   @override
@@ -694,21 +776,47 @@ class _RenderStatusLine extends RenderBox
       defaultHitTestChildren(result, position: position);
 }
 
-class _StatusLabel extends StatelessWidget {
-  const _StatusLabel({required this.status, required this.style});
+/// 顶栏标题文字：开启 `AppMotion.textScramble` 时零抖动解码过渡，关闭时保持原 [HeaderTitleText]。
+class _ChatHeaderTitle extends ConsumerWidget {
+  const _ChatHeaderTitle(this.title, {this.style});
 
-  final HeaderStatus status;
+  final String title;
   final TextStyle? style;
 
   @override
-  Widget build(BuildContext context) => Semantics(
-    container: true,
-    liveRegion: true,
-    label: status.spoken ?? status.label,
-    excludeSemantics: true,
-    child: FluidTextSwap(
-      value: status.label,
-      child: Text(status.label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-    ),
-  );
+  Widget build(BuildContext context, WidgetRef ref) {
+    if (!AppMotion.textScramble(context)) {
+      return HeaderTitleText(title, style: style);
+    }
+    final sessionId = ref.watch(currentSessionProvider);
+    final parent = sessionId == null ? null : ref.watch(headerAgentsProvider(sessionId)).parent;
+    final shown = parent?.label ?? title;
+    return TextScramble(shown, style: style, maxLines: 1, overflow: TextOverflow.ellipsis);
+  }
+}
+
+class _StatusLabel extends StatelessWidget {
+  const _StatusLabel({required this.status, required this.style, this.prefix = ''});
+
+  final HeaderStatus status;
+  final TextStyle? style;
+  final String prefix;
+
+  @override
+  Widget build(BuildContext context) {
+    final full = '$prefix${status.label}';
+    final child = AppMotion.textScramble(context)
+        ? TextScramble(full, style: style, maxLines: 1, overflow: TextOverflow.ellipsis)
+        : FluidTextSwap(
+            value: status.label,
+            child: Text(full, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+          );
+    return Semantics(
+      container: true,
+      liveRegion: true,
+      label: status.spoken ?? status.label,
+      excludeSemantics: true,
+      child: child,
+    );
+  }
 }

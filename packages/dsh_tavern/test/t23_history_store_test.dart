@@ -45,6 +45,42 @@ void main() {
     expect(store.chat(id).currentLeafId, 'n2004');
   });
 
+  test('switching branches writes only changed ancestor choices and restores the remembered leaf', () {
+    final id = chat('fork');
+    append(id, 'root');
+    append(id, 'trunk', parent: 'root');
+    append(id, 'a', parent: 'trunk');
+    append(id, 'a-child', parent: 'a');
+    append(id, 'b', parent: 'trunk');
+    append(id, 'b-child', parent: 'b');
+    database.execute('CREATE TEMP TABLE edge_writes(id TEXT)');
+    database.execute('''CREATE TEMP TRIGGER log_edge AFTER UPDATE OF selected_child_id ON nodes
+      BEGIN INSERT INTO edge_writes VALUES (NEW.id); END''');
+    final revision = store.treeRevision(id);
+
+    store.selectSibling(id, 'b', 0);
+    expect(database.select('SELECT id FROM edge_writes').map((row) => row['id']), ['trunk']);
+    expect(page(id), ['root', 'trunk', 'a', 'a-child']);
+    expect(store.node(id, 'b').selectedChildId, 'b-child');
+
+    database.execute('DELETE FROM edge_writes');
+    store.selectNode(id, 'a');
+    expect(database.select('SELECT id FROM edge_writes'), isEmpty);
+    expect(store.treeRevision(id), revision + 2);
+    expect(store.chat(id).currentLeafId, 'a-child');
+  });
+
+  test('selecting a sibling distinguishes a saved child with a leading BOM', () {
+    final id = chat('fork');
+    append(id, 'root');
+    append(id, 'x', parent: 'root');
+    _insert(database, id, '\uFEFFx', parent: 'root', depth: 2);
+    database.execute('UPDATE nodes SET selected_child_id = ? WHERE id = ?', ['\uFEFFx', 'root']);
+
+    store.selectNode(id, 'x');
+    expect(database.select('SELECT id FROM nodes WHERE id = ? AND selected_child_id = ?', ['root', 'x']), hasLength(1));
+  });
+
   test('inactive histories retain complete stored fields without changing remembered selection', () {
     final id = chat('branches');
     append(id, 'root');
@@ -138,7 +174,12 @@ void main() {
     expect(page(id, limit: 2, before: 'n2'), ['n0', 'n1']);
     expect(page(id, before: 'n0'), isEmpty);
     expect(page(id, limit: 0), isEmpty);
+    expect(page(id, limit: 0, before: 'n0'), isEmpty);
     expect(() => page(id, limit: -1), throwsArgumentError);
+    expect(() => page('missing-chat', limit: -1), throwsArgumentError);
+    expect(() => page('missing-chat', limit: 0), throwsStateError);
+    expect(() => page(id, limit: 0, before: 'missing-node'), throwsStateError);
+    expect(() => page(id, limit: 0, before: 'inactive'), throwsStateError);
     expect(() => page(id, before: 'inactive'), throwsStateError);
     expect(history(id, 'inactive'), ['n0', 'inactive']);
     expect(store.chat(id).currentLeafId, 'n5');
@@ -210,47 +251,106 @@ void main() {
     expect(page(id, limit: 2), ['a', 'b']);
   });
 
-  test('history uses the streaming projection and suppresses stale terminal evidence', () {
+  test('path and history keep full messages while streaming suppresses stale terminal evidence', () {
     final id = chat('pending');
+    append(id, 'other-root');
+    final at = DateTime.utc(2024, 1, 2, 3, 4, 5);
+    const speaker = '\ufeffWhale\u0001';
+    const character = '\ufeffactor';
+    const text = '\ufeffoldword\u0000海🌊';
+    const reasoning = '\ufeff\ufeffold reasoning';
+    final opaque = List<String>.filled(4096, 'opaque').join();
     store.append(
       id,
       id: 'reply',
       parentId: null,
       role: TavernRole.character,
-      speaker: 'Whale',
-      text: 'oldword',
-      reasoning: 'old reasoning',
-      usage: const TavernUsage(promptTokens: 7),
+      speaker: speaker,
+      speakerCharacterId: character,
+      text: text,
+      reasoning: reasoning,
+      at: at,
+      hidden: true,
+      usage: const TavernUsage(promptTokens: 7, cacheHitTokens: 2, completionTokens: 3, model: 'estimate'),
       extra: {
         'dshgo': {
-          'inspection': {'status': 'completed'},
+          'inspection': {
+            'version': 1,
+            'chatId': id,
+            'nodeId': 'reply',
+            'status': 'completed',
+            'reportedUsage': {'promptTokens': 12, 'cacheHitTokens': 4, 'completionTokens': 5, 'model': 'reported'},
+          },
           'keep': 1,
         },
-        'opaque': true,
+        'opaque': opaque,
       },
-      original: {'vendor': 'preserved'},
+      original: {'vendor': 'preserved', 'opaque': opaque},
     );
+    final saved = store.path(id).single;
+    expect(
+      [
+        saved.nodeId,
+        saved.parentId,
+        saved.role,
+        saved.speaker,
+        saved.speakerCharacterId,
+        saved.text,
+        saved.reasoning,
+        saved.at,
+        saved.hidden,
+        saved.siblingIndex,
+        saved.siblingCount,
+      ],
+      ['reply', null, TavernRole.character, speaker, character, text, reasoning, at, true, 1, 2],
+    );
+    expect(
+      [saved.usage?.promptTokens, saved.usage?.cacheHitTokens, saved.usage?.completionTokens, saved.usage?.model],
+      [7, 2, 3, 'estimate'],
+    );
+    expect(
+      [
+        saved.reportedUsage?.promptTokens,
+        saved.reportedUsage?.cacheHitTokens,
+        saved.reportedUsage?.completionTokens,
+        saved.reportedUsage?.model,
+      ],
+      [12, 4, 5, 'reported'],
+    );
+    expect(store.path(id, beforeNodeId: 'reply'), isEmpty);
     store.beginStreamingWrites();
     try {
-      store.writeStreamingBody(id, 'reply', text: 'newword', reasoning: null);
+      store.writeStreamingBody(id, 'reply', text: '\ufeffnewword', reasoning: '\u0001\ufeffnew reason');
+      final pending = store.path(id).single;
+      expect([pending.text, pending.reasoning], ['\ufeffnewword', '\u0001\ufeffnew reason']);
+      store.writeStreamingBody(id, 'reply', text: '', reasoning: null);
     } finally {
       store.endStreamingWrites();
     }
+    final empty = store.path(id).single;
+    expect([empty.text, empty.reasoning, empty.usage, empty.reportedUsage], ['', null, null, null]);
     final node = store.historyTo(id, 'reply').single;
-    expect(node.message.text, 'newword');
+    expect(node.message.text, '');
     expect(node.message.reasoning, isNull);
     expect(node.message.usage, isNull);
+    expect(node.message.reportedUsage, isNull);
     expect(node.extra, {
       'dshgo': {'keep': 1},
-      'opaque': true,
+      'opaque': opaque,
     });
-    expect(node.original, {'vendor': 'preserved'});
+    expect(node.original, {'vendor': 'preserved', 'opaque': opaque});
     expect(jsonDecode(database.select('SELECT extra FROM nodes WHERE id = ?', ['reply']).single['extra'] as String), {
       'dshgo': {
-        'inspection': {'status': 'completed'},
+        'inspection': {
+          'version': 1,
+          'chatId': id,
+          'nodeId': 'reply',
+          'status': 'completed',
+          'reportedUsage': {'promptTokens': 12, 'cacheHitTokens': 4, 'completionTokens': 5, 'model': 'reported'},
+        },
         'keep': 1,
       },
-      'opaque': true,
+      'opaque': opaque,
     });
   });
 

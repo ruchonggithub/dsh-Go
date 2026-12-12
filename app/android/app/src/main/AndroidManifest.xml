@@ -6,15 +6,28 @@
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+    <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" tools:ignore="ProtectedPermissions" />
+    <!-- Only the optional background protection uses approximate location. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Voice call in the background (speech/VoiceCallService.kt). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_BACKGROUND_LOCATION" />
+    <uses-feature android:name="android.hardware.location" android:required="false" />
+    <uses-feature android:name="android.hardware.location.network" android:required="false" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The live activity (notify/LiveActivity.kt): Android 16 QPR1+ promotes it to a Live Update.
          Normal, granted at install; older systems skip a permission they don't define. -->
     <uses-permission android:name="android.permission.POST_PROMOTED_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 声音与触感 (feel/FeelPlugin.kt). Normal, granted at install. -->
+    <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.WRITE_SECURE_SETTINGS" tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- Composer voice input (voice/VoicePlugin.kt), asked for on the first tap of the mic. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
     <!-- Remote 扫码配对电脑 (ui/remote/pairing_page.dart, mobile_scanner), asked for when the
          scanner opens; the photo and paste paths work without it. Never required. -->
     <uses-permission android:name="android.permission.CAMERA" />
@@ -52,7 +65,7 @@
          TODO(targetSdk >= 31): also configure dataExtractionRules. -->
     <application
         android:allowBackup="false"
-        android:label="DSH Go"
+        android:label="${appLabel}"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -157,7 +170,7 @@
 
         <!-- 分享码: dshgo:// links and .dshgo files, handed to MainActivity's own task
              (links/LinkTrampolineActivity.kt → links/LinksPlugin.kt). https App Links need an
-             assetlinks.json on the landing domain first (docs/design/share-codes.md §6). -->
+             assetlinks.json on the landing domain first (docs/design/sharing.md). -->
         <activity
             android:name=".links.LinkTrampolineActivity"
             android:exported="true"
@@ -212,6 +225,36 @@
             android:taskAffinity=""
             android:theme="@android:style/Theme.NoDisplay" />
 
+        <activity
+            android:name=".companion.CompanionAssistantUnlockActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <service
+            android:name=".companion.CompanionAssistantService"
+            android:exported="true"
+            android:label="@string/companion_assistant_label"
+            android:permission="android.permission.BIND_VOICE_INTERACTION">
+            <intent-filter>
+                <action android:name="android.service.voice.VoiceInteractionService" />
+            </intent-filter>
+            <meta-data android:name="android.voice_interaction" android:resource="@xml/companion_assistant" />
+        </service>
+        <service
+            android:name=".companion.CompanionAssistantSessionService"
+            android:exported="true"
+            android:permission="android.permission.BIND_VOICE_INTERACTION" />
+        <service
+            android:name=".companion.CompanionAssistantRecognitionService"
+            android:exported="true"
+            android:permission="android.permission.RECORD_AUDIO">
+            <intent-filter>
+                <action android:name="android.speech.RecognitionService" />
+            </intent-filter>
+            <meta-data android:name="android.speech" android:resource="@xml/companion_assistant_recognition" />
+        </service>
+
         <!-- The privileged gate starts only this inert receiver. Ordinary apps cannot launch it. -->
         <activity
             android:name=".phone.background.BackgroundProbeActivity"
@@ -233,7 +276,30 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Material.Light.NoActionBar" />
 
+        <!-- The explicit companion switch enables this component. No separate process or FGS. -->
+        <service android:name=".companion.NoticeListener"
+            android:enabled="false"
+            android:exported="false"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
         <!-- Quick Settings tile 「新对话」 (tile/NewChatTileService.kt). -->
+        <!-- Same cached Flutter engine; explicit default-off companion residency. -->
+        <service
+            android:name=".companion.CompanionAlwaysOnService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-enabled companion conversation and inline replies" />
+        </service>
+        <receiver android:name=".phone.CompanionScreenPauseReceiver" android:exported="false" />
+        <activity android:name=".phone.CompanionScreenProjectionActivity" android:exported="false"
+            android:excludeFromRecents="true" android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+        <service android:name=".phone.CompanionScreenProjectionService" android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
         <service
             android:name=".tile.NewChatTileService"
             android:exported="true"
@@ -250,10 +316,20 @@
         <service
             android:name=".runtime.DshService"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|location">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs the user's local DeepSeek Harness agent server" />
+        </service>
+
+        <!-- Helps keep the active remote connection running in the background. -->
+        <service
+            android:name=".remote.RemoteBackgroundService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse|location">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Helps keep the user's active remote host connection running in the background" />
         </service>
 
         <!-- Keeps the floating pet's process up when only remote hosts are used (pet/PetOverlayService.kt). -->
@@ -265,6 +341,12 @@
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Shows the user's floating assistant pet while their remote agent session runs" />
         </service>
+
+        <!-- Keeps an active voice call running in the background (speech/VoiceCallService.kt). -->
+        <service
+            android:name=".speech.VoiceCallService"
+            android:exported="false"
+            android:foregroundServiceType="microphone" />
 
         <!-- 手机操控: reads and drives the main screen, owns the status bar / confirm overlay (phone/a11y). -->
         <service
@@ -312,6 +394,24 @@
         </receiver>
 
         <receiver android:name=".notify.NotifyActionReceiver" android:exported="false" />
+        <receiver android:name=".notify.TimerAlarm$Receiver" android:exported="false" />
+        <!-- Only this private native process opens Android SQLite for the existing
+             companion database. The Flutter process keeps its bundled SQLite. -->
+        <receiver android:name=".companion.CompanionReminderReceiver"
+            android:exported="false" android:process=":companion_reminder" />
+        <service android:name=".companion.CompanionReminderJob"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" android:process=":companion_reminder" />
+        <receiver android:name=".companion.CompanionReminderJob$Receiver"
+            android:exported="false" android:process=":companion_reminder">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
+            </intent-filter>
+        </receiver>
         <receiver android:name=".phone.a11y.A11yKeeper$Receiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -326,6 +426,17 @@
             </intent-filter>
         </receiver>
         <service android:name=".phone.background.PrivilegedKeepJob" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false" />
+
+        <provider
+            android:name=".files.DshDocumentsProvider"
+            android:authorities="${applicationId}.documents"
+            android:exported="true"
+            android:grantUriPermissions="true"
+            android:permission="android.permission.MANAGE_DOCUMENTS">
+            <intent-filter>
+                <action android:name="android.content.action.DOCUMENTS_PROVIDER" />
+            </intent-filter>
+        </provider>
 
         <!-- Chat artifacts: hands one file at a time to the app that opens it (files/FilesPlugin.kt). -->
         <provider
@@ -355,6 +466,11 @@
 
          In particular, this is used by the Flutter engine in io.flutter.plugin.text.ProcessTextPlugin. -->
     <queries>
+        <!-- Only map handlers for this explicit geo handoff; never the full app list. -->
+        <intent>
+            <action android:name="android.intent.action.VIEW"/>
+            <data android:scheme="geo"/>
+        </intent>
         <intent>
             <action android:name="android.intent.action.PROCESS_TEXT"/>
             <data android:mimeType="text/plain"/>

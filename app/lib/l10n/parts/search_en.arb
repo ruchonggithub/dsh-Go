@@ -69,6 +69,7 @@
   "searchKwBlur": "blur,glass,frosted",
   "searchKwAnimations": "animation,motion,reduce motion",
   "searchKwFluidMotion": "fluid,spring,bounce,glow,smooth",
+  "searchKwMotionDetails": "motion details,progressive blur,shimmer,scramble,toolbar",
   "searchKwNotifyEnabled": "notifications on,turn off notifications",
   "searchKwNotifyDone": "reply done,finished",
   "searchKwNotifyFailed": "error,failed,stopped",
@@ -78,6 +79,8 @@
   "searchKwNotifySystem": "sound,banner,lock screen,system",
   "searchKwPhoneConfirm": "don't ask,confirm,always ask,no confirmation",
   "searchKwPhoneAutoCollapse": "floating bar,collapse,bubble",
+  "searchKwPhoneEdgeGlow": "edge glow,glow,light,effect,border",
+  "searchKwPhoneSystemIsland": "island,dynamic island,live updates,floating bar,capsule",
   "searchKwPhoneReturn": "return,come back",
   "searchKwPhoneBackgroundGuide": "background confirmation,return",
   "searchKwAutoStart": "auto start,launch",
@@ -85,6 +88,9 @@
   "searchKwEngineReset": "reset,wipe,restore",
   "searchKwEngineUninstall": "uninstall,remove,free space",
   "searchKwWorkspaceRecovery": "workspace,index,recovery,rescue,missing chats,chats won't open",
+  "searchKwWorkspaceShare": "workspace sharing,SAF,DocumentsProvider,folder,MT Manager,external access",
+  "searchKwRootMaintenance": "rootfs,maintenance mode,repair,libc,SAF,lock startup,chroot",
+  "searchKwOpenDocumentsUi": "file manager,mount,SAF,Material Files,MT Manager,DocumentsUI",
   "searchKwAddProvider": "add model,new provider,custom model,base url",
   "searchKwSubagentDepth": "depth,levels",
   "searchKwParallelCalls": "parallel,concurrent calls",
@@ -125,4 +131,6 @@
   "searchKwQuickPanel": "swipe,left swipe,shortcuts,gesture,quick panel,quick access",
   "searchKwEntertainment": "entertainment,fun,tavern,companion,pets,ds bot,community,forum,sharing,hide entertainment",
   "searchKwProductivity": "productivity,productivity mode,focus,work mode,hide entertainment,entertainment,tavern,companion,pets,ds bot,community,forum,sharing"
+  "searchNeedsSlimShown": "Put away in Simple mode",
+  "searchKwSlimMode": "simple,simplify,hide,declutter,too many features,bloat,companion,room,tavern,pet,whale island,community,forum"
 }

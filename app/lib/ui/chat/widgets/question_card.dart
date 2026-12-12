@@ -7,12 +7,12 @@ import 'package:flutter/material.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../common/expand_reveal.dart';
+import '../../common/pressable.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import '../render/markdown_body.dart';
 import 'chat_card.dart';
 import 'schedule_question_body.dart';
-import 'stream_motion.dart';
 
 typedef QuestionResponder = Future<void> Function(UserQuestionRequest request, List<QuestionAnswer> answers);
 
@@ -148,8 +148,9 @@ class _QuestionCardState extends State<QuestionCard> {
       dimension: 16,
       child: CircularProgressIndicator(strokeWidth: 2, color: color),
     );
+    final complete = _complete;
     final submit = FilledButton(
-      onPressed: _complete && !_sending ? _submit : null,
+      onPressed: complete && !_sending ? _submit : null,
       style: FilledButton.styleFrom(minimumSize: button, tapTargetSize: MaterialTapTargetSize.shrinkWrap),
       child: AnimatedSwitcher(
         duration: AppMotion.of(context, AppMotion.quick),
@@ -186,7 +187,7 @@ class _QuestionCardState extends State<QuestionCard> {
                     _saveDraft();
                   },
                   onTextChanged: () {
-                    setState(() {});
+                    if (complete != _complete) setState(() {});
                     _saveDraft();
                   },
                 ),
@@ -322,17 +323,49 @@ class _QuestionBlock extends StatelessWidget {
           open: customOpen,
           child: Padding(
             padding: const EdgeInsets.only(top: 8),
-            child: TextField(
-              controller: controller,
-              enabled: enabled,
-              minLines: 1,
-              maxLines: 4,
-              onChanged: (_) => onTextChanged(),
-              decoration: InputDecoration(
-                isDense: true,
-                hintText: l10n.chatCustomAnswerHint,
-                contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              ),
+            child: Builder(
+              builder: (context) {
+                final hasWallpaper = DshSurfaces.maybeOf(context)?.hasWallpaper ?? false;
+                final InputDecoration decoration;
+                if (hasWallpaper) {
+                  final dark = theme.brightness == Brightness.dark;
+                  const radius = BorderRadius.all(Radius.circular(12));
+                  final restingBorder = OutlineInputBorder(
+                    borderRadius: radius,
+                    borderSide: BorderSide(color: colors.onSurface.withValues(alpha: dark ? 0.14 : 0.12), width: 0.8),
+                  );
+                  decoration = InputDecoration(
+                    isDense: true,
+                    hintText: l10n.chatCustomAnswerHint,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                    filled: true,
+                    fillColor: dark
+                        ? Colors.white.withValues(alpha: 0.05)
+                        : NeutralTones.current(context).shadowInk.withValues(alpha: 0.04),
+                    border: restingBorder,
+                    enabledBorder: restingBorder,
+                    disabledBorder: restingBorder,
+                    focusedBorder: OutlineInputBorder(
+                      borderRadius: radius,
+                      borderSide: BorderSide(color: colors.primary, width: 1.5),
+                    ),
+                  );
+                } else {
+                  decoration = InputDecoration(
+                    isDense: true,
+                    hintText: l10n.chatCustomAnswerHint,
+                    contentPadding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
+                  );
+                }
+                return TextField(
+                  controller: controller,
+                  enabled: enabled,
+                  minLines: 1,
+                  maxLines: 4,
+                  onChanged: (_) => onTextChanged(),
+                  decoration: decoration,
+                );
+              },
             ),
           ),
         ),
@@ -368,8 +401,9 @@ class _OptionRow extends StatelessWidget {
     final duration = AppMotion.of(context, AppMotion.quick);
     return Padding(
       padding: const EdgeInsets.only(top: 8),
-      child: StreamPress(
+      child: Pressable(
         enabled: enabled,
+        behavior: HitTestBehavior.translucent,
         child: AnimatedContainer(
           duration: duration,
           curve: AppMotion.std,

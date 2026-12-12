@@ -9,6 +9,7 @@ library;
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:dsh_client/dsh_client.dart';
@@ -18,9 +19,8 @@ import '../state.dart';
 import '../transport/transport.dart';
 import '../util/bytes.dart';
 
-/// Fixed endpoint allow-list of the Host plugin (ds-harness-remote 0.5.17 to 0.6.0,
-/// `HARNESS_REMOTE_ALLOWLIST` + terminal endpoints). Everything else is
-/// refused by the Host; this client refuses it locally first.
+/// Endpoints this client can forward through the Host's fixed allow-list.
+/// Older Host plugins may still refuse entries added by newer versions.
 const Set<String> harnessRemoteAllowlist = {
   r'$events',
   r'$events/result',
@@ -33,6 +33,8 @@ const Set<String> harnessRemoteAllowlist = {
   'credentials/set',
   'credentials/unset',
   'directoryPicker/list',
+  DsBotRpcTransport.callEndpoint,
+  DsBotRpcTransport.feedEndpoint,
   'fileReferences/list',
   'goals/clear',
   'goals/complete',
@@ -182,9 +184,10 @@ typedef RemoteSessionOpener = Future<RemoteHostSession> Function(RemoteFailure? 
 
 /// [DshCarrier] over ds-harness-remote. Unary calls become
 /// `harness.remote.call`; each [DshMux] link is one secure connection whose
-/// logical streams map to `harness.remote.stream.*`. A dropped connection
-/// is reported as link loss, so [DshMux] reconnects (new connection, new
-/// `$events` generation, streams reopened) with its usual backoff.
+/// logical streams map to `harness.remote.stream.*`. A lost data plane or
+/// refused recovery is reported as link loss, so [DshMux] reconnects (new
+/// connection, new `$events` generation, streams reopened) with its backoff.
+/// Lease-backed Control recovery keeps this link and its existing streams.
 ///
 /// Differences from the local carrier that callers see:
 /// * only [harnessRemoteAllowlist] endpoints (others: `METHOD_NOT_ALLOWED`;
@@ -401,6 +404,7 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
   Future<bool> probe({Duration? timeout}) {
     final session = _session;
     if (session == null) return Future.value(true);
+    session.rpc.channel.checkControlHealth();
     return _probing ??= _check(session, timeout ?? healthTimeout).whenComplete(() => _probing = null);
   }
 
@@ -409,6 +413,7 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
       await session.rpc.call('harness.transport.describe', const <String, Object?>{}, timeout: timeout);
     } on RemoteRpcException catch (error) {
       if (!error.isLocal || _session != session) return true; // a Host answer is a healthy channel
+      if (error.code == 'RATE_LIMITED') return true; // No RPC slot was available to send the probe.
       _recordFailure(RemoteFailure('CONNECTION_FAILED', 'Health check failed: ${error.message}', retryable: true));
       await session.close();
       return false;
@@ -460,11 +465,18 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
       'payload': {'args': args},
     };
     _tracer?.call(DshTraceEntry('out', 'rpc', {'endpoint': endpoint, 'args': args}));
-    final encoded = utf8.encode(jsonEncode(request));
+    final isDsBotCall = endpoint == DsBotRpcTransport.callEndpoint;
+    final forceTransfer = isDsBotCall && args['endpoint'] == 'state' && session.supportsTransfer;
+    Uint8List? encoded;
+    if (forceTransfer || _mayExceedJsonBytes(request, directRemoteCallBytes)) {
+      encoded = utf8.encode(jsonEncode(request));
+    }
     Object? response;
     try {
-      if (encoded.length > directRemoteCallBytes) {
-        response = await _callTransferred(session, endpoint, encoded, timeout);
+      // The team snapshot can be large, but reading it can also bootstrap a Bot.
+      // Transfer it from the start rather than re-dispatching it on overflow.
+      if ((encoded != null && encoded.length > directRemoteCallBytes) || forceTransfer) {
+        response = await _callTransferred(session, endpoint, encoded!, timeout);
       } else {
         try {
           response = await session.rpc.call('harness.remote.call', request, timeout: timeout ?? callTimeout);
@@ -476,10 +488,11 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
               endpoint == 'commands/execute' ||
               endpoint == 'settings/mutate' ||
               endpoint == 'settings/update' ||
-              endpoint == 'settings/replace') {
+              endpoint == 'settings/replace' ||
+              isDsBotCall) {
             rethrow;
           }
-          response = await _callTransferred(session, endpoint, encoded, timeout);
+          response = await _callTransferred(session, endpoint, encoded ?? utf8.encode(jsonEncode(request)), timeout);
         }
       }
     } on RemoteRpcException catch (error) {
@@ -596,13 +609,15 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
         }
         final remaining = totalBytes - index * remoteTransferChunkBytes;
         final expected = remaining < remoteTransferChunkBytes ? remaining : remoteTransferChunkBytes;
-        if (bytes.length != expected || base64Encode(bytes) != data) {
+        if (bytes.length != expected || !isCanonicalStandardBase64(data, bytes.length)) {
           throw DshProtocolException('$endpoint: non-canonical remote transfer chunk');
         }
         out.add(bytes);
       }
-      final text = utf8.decode(out.takeBytes());
-      final decoded = tryDecodeJson(text);
+      final bytes = out.takeBytes();
+      final decoded = bytes.length > _decodeTransferInBackgroundBytes
+          ? await _decodeLargeTransfer(bytes, tryDecodeJson)
+          : tryDecodeJson(utf8.decode(bytes));
       if (decoded == null) throw DshProtocolException('$endpoint: remote transfer is not JSON');
       return decoded;
     } finally {
@@ -659,9 +674,15 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
       }
       for (var offset = 0; offset < totalBytes;) {
         final end = offset + chunkBytes < totalBytes ? offset + chunkBytes : totalBytes;
-        final chunk = bytes.sublist(offset, end);
-        if (chunk.any((byte) => byte < 0 || byte > 255)) {
-          throw const DshRemoteException('INVALID_MESSAGE', 'Invalid workspace upload bytes.');
+        final List<int> chunk;
+        if (bytes is Uint8List) {
+          chunk = Uint8List.sublistView(bytes, offset, end);
+        } else {
+          final slice = bytes.sublist(offset, end);
+          if (slice.any((byte) => byte < 0 || byte > 255)) {
+            throw const DshRemoteException('INVALID_MESSAGE', 'Invalid workspace upload bytes.');
+          }
+          chunk = slice;
         }
         final ack = asMap(
           await _workspaceUploadCall(session, 'workspace.upload.chunk', {
@@ -717,16 +738,19 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
     }
   }
 
+  static final RegExp _unsafeWorkspaceNameChars = RegExp(r'[\x00-\x1f\x7f/\\<>:"|?*]');
+  static final RegExp _reservedWorkspaceName = RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', caseSensitive: false);
+
   static bool _safeWorkspaceUploadName(String name, {int maxBytes = 220}) =>
       name.isNotEmpty &&
-      utf8.encode(name).length <= maxBytes &&
+      utf8ByteLength(name) <= maxBytes &&
       name != '.' &&
       name != '..' &&
-      !RegExp(r'[\x00-\x1f\x7f/\\<>:"|?*]').hasMatch(name) &&
+      !_unsafeWorkspaceNameChars.hasMatch(name) &&
       !name.endsWith('.') &&
       !name.endsWith(' ') &&
       !name.startsWith('.dsh-upload-') &&
-      !RegExp(r'^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)', caseSensitive: false).hasMatch(name);
+      !_reservedWorkspaceName.hasMatch(name);
 
   // ---------------------------------------------------------------------------
   // Links
@@ -753,9 +777,11 @@ class RemoteTunnelCarrier extends DshCarrier implements WorkspaceUploadCarrier {
       _state = RemoteConnectionState(RemoteConnectionPhase.closed, hostId: hostId, at: DateTime.now());
       _states.add(_state!);
     }
-    await _failures.close();
-    await _sessions.close();
-    await _states.close();
+    // Stop publishing now; paused observers own delivery of their final events.
+    // Waiting for their done notification would hold up logout and Host changes.
+    unawaited(_failures.close());
+    unawaited(_sessions.close());
+    unawaited(_states.close());
   }
 }
 
@@ -880,12 +906,17 @@ class _TunnelLink implements DshMuxLink {
         final decoded = base64Decode(text);
         final remaining = bytes - index * remoteTransferChunkBytes;
         final expected = remaining < remoteTransferChunkBytes ? remaining : remoteTransferChunkBytes;
-        if (decoded.length != expected || base64Encode(decoded) != text) {
+        if (decoded.length != expected || !isCanonicalStandardBase64(text, decoded.length)) {
           throw const DshProtocolException('Invalid remote stream transfer chunk');
         }
         out.add(decoded);
       }
-      final frame = asMap(jsonDecode(utf8.decode(out.takeBytes())));
+      final payload = out.takeBytes();
+      final frame = asMap(
+        payload.length > _decodeTransferInBackgroundBytes
+            ? await _decodeLargeTransfer(payload, jsonDecode)
+            : jsonDecode(utf8.decode(payload)),
+      );
       if (frame == null ||
           frame['streamId'] != streamId ||
           frame['hasValue'] != true ||
@@ -1019,3 +1050,64 @@ class _TunnelLink implements DshMuxLink {
     await closing;
   }
 }
+
+const _decodeTransferInBackgroundBytes = 256 * 1024;
+
+/// Returns `false` only when `utf8.encode(jsonEncode(value)).length` is
+/// provably `<= limit` and `value` consists solely of standard JSON values.
+/// Any non-standard value, non-finite double, deep nesting, or size upper bound
+/// exceeding [limit] returns `true` so the caller performs exact encoding.
+bool _mayExceedJsonBytes(Object? value, int limit) {
+  var remaining = limit;
+  bool walk(Object? node, int depth) {
+    if (depth > 64) return true;
+    if (node == null) {
+      remaining -= 4;
+      return remaining < 0;
+    }
+    if (node is bool) {
+      remaining -= 5;
+      return remaining < 0;
+    }
+    if (node is int) {
+      remaining -= 21;
+      return remaining < 0;
+    }
+    if (node is double) {
+      if (!node.isFinite) return true;
+      remaining -= 25;
+      return remaining < 0;
+    }
+    if (node is String) {
+      // Every UTF-16 code unit encodes to at most 6 bytes (`\uXXXX`) in JSON.
+      remaining -= 2 + node.length * 6;
+      return remaining < 0;
+    }
+    if (node is List) {
+      remaining -= 2 + node.length;
+      if (remaining < 0) return true;
+      for (final item in node) {
+        if (walk(item, depth + 1)) return true;
+      }
+      return false;
+    }
+    if (node is Map) {
+      remaining -= 2 + node.length * 2;
+      if (remaining < 0) return true;
+      for (final entry in node.entries) {
+        final key = entry.key;
+        if (key is! String) return true;
+        remaining -= 2 + key.length * 6;
+        if (remaining < 0) return true;
+        if (walk(entry.value, depth + 1)) return true;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  return walk(value, 0);
+}
+
+Future<T> _decodeLargeTransfer<T>(Uint8List bytes, T Function(String) decode) =>
+    Isolate.run(() => decode(utf8.decode(bytes)), debugName: 'dsh-transfer-json');

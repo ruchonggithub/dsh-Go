@@ -1,10 +1,11 @@
-// 视觉小说 layout (docs/design/roleplay-ui.md §4): the character's picture on
+// 视觉小说 layout (docs/design/roleplay.md): the character's picture on
 // the stage, one paragraph at a time in a glass box at the bottom; tap the box
 // for the next one, typed out at 酒馆设置's speed (a tap while it types shows
 // it whole). 自动 turns the pages on their own; 跳过 goes to the newest. A card
 // with expression pictures shows the one each page's words call for.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:io';
 
 import 'package:dsh_tavern/dsh_tavern.dart';
@@ -51,6 +52,63 @@ List<TavernPage> tavernPages(
       streaming: m.nodeId == streamNode,
     ),
 ];
+
+/// Prepare the stored path once for a visual novel view. Only the reply's
+/// pages can change on a streaming beat; older snapshots keep their own reply.
+List<TavernPage> Function(String) tavernLivePages(
+  List<TavernMessage> path, {
+  required String Function(TavernMessage) shown,
+  String? streamNode,
+  TavernMessage? pending,
+}) {
+  final stored = <TavernPage>[];
+  TavernMessage? active;
+  var at = 0;
+  for (final message in path) {
+    if (message.nodeId == streamNode) {
+      at = stored.length;
+      active = message;
+    } else {
+      stored.addAll(_messagePages(message, shown(message), streaming: false));
+    }
+  }
+  final history = UnmodifiableListView(stored);
+  final reply = active ?? pending;
+  if (reply == null) return (_) => history;
+  final inPath = active != null;
+  final insert = inPath ? at : history.length;
+  return (text) {
+    if (text.isEmpty) return history;
+    // A reply not yet stored is a single draft page, with its live speaker.
+    final pages = inPath ? _messagePages(reply, text, streaming: true) : [TavernPage(reply, text, streaming: true)];
+    return pages.isEmpty ? history : _ReplyPages(history, insert, pages);
+  };
+}
+
+/// Index the immutable reply between the unchanged pages without copying
+/// the transcript on every beat.
+class _ReplyPages extends ListBase<TavernPage> {
+  _ReplyPages(this.history, this.at, this.reply);
+  final List<TavernPage> history;
+  final int at;
+  final List<TavernPage> reply;
+
+  @override
+  int get length => history.length + reply.length;
+
+  @override
+  TavernPage operator [](int index) {
+    if (index < at) return history[index];
+    if (index < at + reply.length) return reply[index - at];
+    return history[index - reply.length];
+  }
+
+  @override
+  set length(int value) => throw UnsupportedError('Read-only visual novel pages');
+
+  @override
+  void operator []=(int index, TavernPage value) => throw UnsupportedError('Read-only visual novel pages');
+}
 
 /// [m]'s pages from [text]: each paragraph's, markers taken out, each page
 /// carrying the marker in force. Kept with the message: the view is built
@@ -173,6 +231,7 @@ class TavernVisualNovelView extends StatefulWidget {
     this.sprites = const {},
     this.onPage,
     this.onReadingBack,
+    this.followRequest = 0,
     this.revealRate,
     this.castFor,
   });
@@ -205,6 +264,9 @@ class TavernVisualNovelView extends StatefulWidget {
   /// Paging back to an older page (true), or to the newest again (false).
   final ValueChanged<bool>? onReadingBack;
 
+  /// Changes when the reader starts a turn or sends a line from the composer.
+  final int followRequest;
+
   /// How fast a page turned to is typed out, in characters a second; null
   /// shows each page whole.
   final double? revealRate;
@@ -214,6 +276,10 @@ class TavernVisualNovelView extends StatefulWidget {
 }
 
 class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with SingleTickerProviderStateMixin {
+  /// A name and the one it replaces, both at the line's start.
+  static Widget _startAligned(Widget? current, List<Widget> previous) =>
+      Stack(alignment: AlignmentDirectional.centerStart, children: [...previous, ?current]);
+
   /// The sprite for page [at]: by her words on it, or on her page before
   /// yours; her neutral one before she has said anything.
   String? _spriteAt(int at) {
@@ -274,12 +340,149 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
 
   int get _last => widget.pages.length - 1;
 
+  /// A historical page can move when earlier messages gain or lose paragraphs.
+  int? _historicalPage(List<TavernPage> before, int at) {
+    final after = widget.pages;
+    if (after.isEmpty) return null;
+    final page = before[at], node = page.message.nodeId;
+    if (at < after.length && identical(after[at], page)) return at;
+    final start = after.indexWhere((p) => p.message.nodeId == node);
+    if (start >= 0) {
+      var oldStart = at;
+      while (oldStart > 0 && before[oldStart - 1].message.nodeId == node) {
+        oldStart--;
+      }
+      var oldEnd = at + 1, end = start;
+      while (oldEnd < before.length && before[oldEnd].message.nodeId == node) {
+        oldEnd++;
+      }
+      while (end < after.length && after[end].message.nodeId == node) {
+        if (identical(after[end], page)) return end;
+        end++;
+      }
+
+      // Unchanged leading and trailing paragraphs have already been matched.
+      // A rewritten occurrence must not claim a neighbour with the same words.
+      bool same(TavernPage a, TavernPage b) => a.text == b.text && a.marker == b.marker && a.streaming == b.streaming;
+      var left = start, right = end;
+      while (oldStart <= at && left < right && same(before[oldStart], after[left])) {
+        if (oldStart == at) return left;
+        oldStart++;
+        left++;
+      }
+      while (oldEnd > at && right > left && same(before[oldEnd - 1], after[right - 1])) {
+        if (oldEnd - 1 == at) return right - 1;
+        oldEnd--;
+        right--;
+      }
+      // Edits at both ends can leave the outer ranges empty. If the reader's
+      // words occurred twice, distinct surviving neighbours inside the message
+      // delimit which occurrence could have been edited.
+      if (left < right && before.getRange(oldStart, oldEnd).where((p) => p.text == page.text).skip(1).isNotEmpty) {
+        Map<(String, String?, bool), int> uniquePositions(List<TavernPage> pages, int from, int to) {
+          final positions = <(String, String?, bool), int>{};
+          for (var i = from; i < to; i++) {
+            final p = pages[i], key = (p.text, p.marker, p.streaming);
+            positions[key] = positions.containsKey(key) ? -1 : i;
+          }
+          return positions;
+        }
+
+        final was = uniquePositions(before, oldStart, oldEnd);
+        final now = uniquePositions(after, left, right);
+        int? anchor(int i) {
+          final p = before[i], key = (p.text, p.marker, p.streaming);
+          return was[key] == i ? now[key] : null;
+        }
+
+        var afterLeft = left, afterRight = right, beforeLeft = oldStart;
+        for (var i = at - 1; i >= oldStart; i--) {
+          if (anchor(i) case final pos? when pos >= 0) {
+            afterLeft = pos + 1;
+            beforeLeft = i + 1;
+            break;
+          }
+        }
+        for (var i = at + 1; i < oldEnd; i++) {
+          if (anchor(i) case final pos? when pos >= 0) {
+            afterRight = pos;
+            break;
+          }
+        }
+        if (afterLeft <= afterRight) {
+          left = afterLeft;
+          right = afterRight;
+          oldStart = beforeLeft;
+        }
+      }
+      if (left == right) return left.clamp(start, end - 1);
+      final expected = left + at - oldStart;
+      int? nearest;
+      var bestMatch = 0, distance = 0;
+      for (var i = left; i < right; i++) {
+        final candidate = after[i];
+        if (candidate.text == page.text) {
+          final match = same(candidate, page) ? 2 : 1;
+          final gap = (i - expected).abs();
+          if (match > bestMatch || (match == bestMatch && gap < distance)) {
+            nearest = i;
+            bestMatch = match;
+            distance = gap;
+          }
+        }
+      }
+      return nearest ?? expected.clamp(left, right - 1);
+    }
+
+    // The message disappeared. Continue at the next surviving old message,
+    // or the last page of the preceding one. A whole new path follows its end.
+    final first = <String, int>{}, last = <String, int>{};
+    for (var i = 0; i < after.length; i++) {
+      final id = after[i].message.nodeId;
+      first.putIfAbsent(id, () => i);
+      last[id] = i;
+    }
+    for (var i = at + 1; i < before.length; i++) {
+      if (first[before[i].message.nodeId] case final next?) return next;
+    }
+    for (var i = at - 1; i >= 0; i--) {
+      if (last[before[i].message.nodeId] case final prior?) return prior;
+    }
+    return null;
+  }
+
   @override
   void didUpdateWidget(TavernVisualNovelView old) {
     super.didUpdateWidget(old);
-    // Reading the newest page when more arrive: keep up with them.
-    if (_page != null && _page! >= old.pages.length - 1) _page = null;
-    if (_page != null && _page! > _last) _page = null;
+    if (old.followRequest != widget.followRequest) {
+      _cancelAuto();
+      _page = null;
+    } else if (_page case final before?) {
+      final next = _historicalPage(old.pages, before);
+      _page = next;
+      if (next != null) {
+        final prior = old.pages[before], current = widget.pages[next];
+        final sameNode = current.message.nodeId == prior.message.nodeId;
+        if (next != before && sameNode && current.text == prior.text) {
+          if (_typing case final typing? when typing.at == before) typing.at = next;
+        }
+        final sameCue =
+            sameNode &&
+            prior.streaming == current.streaming &&
+            (current.streaming ||
+                (prior.text == current.text &&
+                    prior.marker == current.marker &&
+                    prior.message.role == current.message.role));
+        // Moving the same paragraph keeps its reading time. Changed words
+        // need their own interval, even when there is no stage callback.
+        if (!sameCue || next == _last) _cancelAuto();
+        if (_told == (prior.message.nodeId, before, prior.streaming)) {
+          _told = sameCue ? (current.message.nodeId, next, current.streaming) : null;
+        }
+      } else {
+        _cancelAuto();
+      }
+    }
     // The page being typed out moved off screen or changed: no more typing.
     if (_typing case final typing?) {
       final at = _page ?? _last;
@@ -314,7 +517,12 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
 
   void _next() {
     final at = _page ?? _last;
-    if (at < _last) _go(at + 1 == _last ? null : at + 1, type: true);
+    if (at < _last) {
+      _go(at + 1 == _last ? null : at + 1, type: true);
+    } else if (_page != null) {
+      // The held historical paragraph became the end after a deletion.
+      _go(null);
+    }
   }
 
   void _previous() {
@@ -362,8 +570,9 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
     if (typing == null || rate == null) return _ticker.stop();
     final shown = (elapsed.inMicroseconds * rate / Duration.microsecondsPerSecond).floor() + 1;
     if (shown >= typing.cuts.length) return setState(_stopTyping);
-    if (shown == typing.shown) return;
-    setState(() => typing.shown = shown);
+    if (shown == typing.shown.value) return;
+    // Only the typed text builds again, not the stage around it.
+    typing.shown.value = shown;
     // A page taller than the box: keep the newest typed line in sight.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final typed = _typedKey.currentContext?.findRenderObject();
@@ -441,6 +650,7 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
     final stage = widget.stage;
     final sprite = stage == null ? _spriteAt(at) : null;
     final cast = _castAt(at);
+    final footer = page == null ? null : widget.footer(page.message, at == _last);
     return Stack(
       children: [
         Positioned.fill(
@@ -515,50 +725,76 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
             child: GlassSurface(
               tier: GlassTier.sheet,
               borderRadius: AppShape.radiusXl,
-              padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
+              // The keys' rows (the name's, the alternatives') bring their own
+              // air: the box's own is even all round.
+              padding: EdgeInsets.fromLTRB(16, 8, 16, footer == null ? 16 : 8),
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Row(
                     children: [
-                      Text(
-                        speaker,
-                        style: theme.textTheme.labelLarge?.copyWith(
-                          color: user ? dsh.textTertiary : tavernNameColor(context, speaker, lead: widget.name),
-                          fontWeight: FontWeight.w600,
-                          fontFamily: user ? null : tavernNameFont(context),
+                      // Who speaks changes with the page, in the same cross-fade.
+                      Expanded(
+                        child: AnimatedSwitcher(
+                          duration: AppMotion.of(context, AppMotion.quick),
+                          layoutBuilder: _startAligned,
+                          child: Text(
+                            speaker,
+                            key: ValueKey(speaker),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.labelLarge?.copyWith(
+                              color: user ? dsh.textTertiary : tavernNameColor(context, speaker, lead: widget.name),
+                              fontWeight: FontWeight.w600,
+                              fontFamily: user ? null : tavernNameFont(context),
+                            ),
+                          ),
                         ),
                       ),
-                      const Spacer(),
-                      if (pages.length > 1)
-                        Text(
-                          '${at + 1}/${pages.length}',
-                          style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: dsh.textTertiary)),
-                        ),
-                      _BoxKey(
-                        key: const ValueKey('tavern-vn-auto'),
-                        label: context.l10n.tavernVnAuto,
-                        on: _auto,
-                        onTap: () => _setAuto(!_auto),
-                      ),
-                      if (at < _last)
-                        _BoxKey(key: const ValueKey('tavern-vn-skip'), label: context.l10n.tavernVnSkip, onTap: _skip),
-                      SizedBox.square(
-                        dimension: 32,
-                        child: IconButton(
-                          key: const ValueKey('tavern-vn-log'),
-                          tooltip: context.l10n.tavernLog,
-                          padding: EdgeInsets.zero,
-                          iconSize: 18,
-                          color: dsh.textTertiary,
-                          onPressed: _openLog,
-                          icon: Icon(AppIcons.history),
+                      // The last key's glyph on the box's edge, as the name is on the other.
+                      Transform.translate(
+                        offset: const Offset((_BoxKey.height - _BoxKey.glyph) / 2, 0),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (pages.length > 1) ...[
+                              Text(
+                                '${at + 1}/${pages.length}',
+                                style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: dsh.textTertiary)),
+                              ),
+                              const SizedBox(width: 8),
+                            ],
+                            _BoxKey(
+                              key: const ValueKey('tavern-vn-auto'),
+                              label: context.l10n.tavernVnAuto,
+                              on: _auto,
+                              onTap: () => _setAuto(!_auto),
+                            ),
+                            if (at < _last)
+                              _BoxKey(
+                                key: const ValueKey('tavern-vn-skip'),
+                                label: context.l10n.tavernVnSkip,
+                                onTap: _skip,
+                              ),
+                            SizedBox.square(
+                              dimension: _BoxKey.height,
+                              child: IconButton(
+                                key: const ValueKey('tavern-vn-log'),
+                                tooltip: context.l10n.tavernLog,
+                                padding: EdgeInsets.zero,
+                                iconSize: _BoxKey.glyph,
+                                color: dsh.textTertiary,
+                                onPressed: _openLog,
+                                icon: Icon(AppIcons.history),
+                              ),
+                            ),
+                          ],
                         ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 8),
+                  const SizedBox(height: 4),
                   ConstrainedBox(
                     constraints: const BoxConstraints(minHeight: 72, maxHeight: 220),
                     child: SingleChildScrollView(
@@ -588,11 +824,14 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
                                   top: 0,
                                   left: 0,
                                   right: 0,
-                                  child: MarkdownBody(
-                                    key: _typedKey,
-                                    text: typing.typed,
-                                    streaming: true,
-                                    selectable: false,
+                                  child: ValueListenableBuilder(
+                                    valueListenable: typing.shown,
+                                    builder: (context, _, _) => MarkdownBody(
+                                      key: _typedKey,
+                                      text: typing.typed,
+                                      streaming: true,
+                                      selectable: false,
+                                    ),
                                   ),
                                 ),
                               ],
@@ -602,7 +841,7 @@ class _TavernVisualNovelViewState extends State<TavernVisualNovelView> with Sing
                       ),
                     ),
                   ),
-                  if (page != null) ?widget.footer(page.message, at == _last),
+                  ?footer,
                 ],
               ),
             ),
@@ -650,16 +889,16 @@ class _Typing {
   _Typing(this.node, this.at, this.text) : cuts = _cuts(text);
 
   final String node;
-  final int at;
+  int at;
   final String text;
 
   /// Where [text] is cut as it is typed: see [_cuts].
   final List<int> cuts;
 
   /// How many of [cuts] show.
-  int shown = 1;
+  final shown = ValueNotifier(1);
 
-  String get typed => text.substring(0, cuts[shown - 1]);
+  String get typed => text.substring(0, cuts[shown.value - 1]);
 }
 
 /// What comes at once, whole: an HTML tag, an image, a link.
@@ -691,6 +930,10 @@ List<int> _cuts(String text) {
 class _BoxKey extends StatelessWidget {
   const _BoxKey({super.key, required this.label, required this.onTap, this.on = false});
 
+  /// The row's keys: this tall, the log's glyph this size in a square of it.
+  static const height = 32.0;
+  static const glyph = 18.0;
+
   final String label;
   final VoidCallback onTap;
   final bool on;
@@ -704,8 +947,10 @@ class _BoxKey extends StatelessWidget {
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
         onTap: onTap,
-        child: ConstrainedBox(
-          constraints: const BoxConstraints(minWidth: 40, minHeight: 32),
+        // The same air each side as the log key's glyph has in its square.
+        child: Container(
+          constraints: const BoxConstraints(minHeight: height),
+          padding: const EdgeInsets.symmetric(horizontal: (height - glyph) / 2),
           child: Center(
             child: Text(
               label,

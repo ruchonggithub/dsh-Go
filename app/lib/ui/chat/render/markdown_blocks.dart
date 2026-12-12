@@ -33,6 +33,21 @@ abstract interface class ListItemGeometry {
   double get textStart;
 }
 
+/// Marks an assistant reply's Markdown drawn under a theme pack: the builders
+/// below it take the pack's reply styling (bullets, headings, code frames).
+/// Other Markdown (documents, thinking) has no scope and keeps the plain look.
+class MarkdownReplyScope extends InheritedWidget {
+  const MarkdownReplyScope({super.key, this.reply = true, required super.child});
+
+  /// False ends the scope for Markdown nested in a reply (a card's own text).
+  final bool reply;
+
+  static bool of(BuildContext context) => context.getInheritedWidgetOfExactType<MarkdownReplyScope>()?.reply ?? false;
+
+  @override
+  bool updateShouldNotify(MarkdownReplyScope oldWidget) => false;
+}
+
 /// The gpt_markdown list builders. Static, so they keep their identity.
 abstract final class MarkdownLists {
   static Widget unordered(BuildContext context, Widget child, GptMarkdownConfig config) => MarkdownTextScaling.wrap(
@@ -67,8 +82,11 @@ class ListItem extends StatelessWidget {
     final color = Theme.of(context).colorScheme.onSurfaceVariant;
     final label = marker;
     return _ListItemBox(
+      bullet: label == null && MarkdownReplyScope.of(context)
+          ? DshThemeStyle.of(context).components.bulletStyle
+          : ThemeBulletStyle.dot,
       fontSize: fontSize,
-      listMarkerLength: _listMarkerLength(context),
+      listMarkerLength: label == null ? 0 : _listMarkerLength(context),
       dotRise: _dotRise(DefaultTextStyle.of(context).style, scaler),
       marker: label == null
           ? null
@@ -83,6 +101,8 @@ class ListItem extends StatelessWidget {
     );
   }
 }
+
+final _columnMarkerLengths = Expando<Map<ListItem, int>>('listMarkerLengths');
 
 extension on ListItem {
   /// For a top-level list (a column of its items): the longest number in
@@ -99,18 +119,32 @@ extension on ListItem {
     final column = parent?.widget;
     if (column is! Flex || column.direction != Axis.vertical) return 0;
     final children = column.children;
-    final index = children.indexWhere((child) => identical(child, this));
-    if (index == -1) return 0;
-    final numbered = marker != null;
-    bool mate(Widget widget) => widget is ListItem && (widget.marker != null) == numbered;
-    var longest = 0;
-    for (var k = index; k >= 0 && mate(children[k]); k--) {
-      longest = math.max(longest, (children[k] as ListItem).marker?.length ?? 0);
+    var lengths = _columnMarkerLengths[children];
+    if (lengths == null) {
+      lengths = Map<ListItem, int>.identity();
+      var i = 0;
+      while (i < children.length) {
+        final child = children[i];
+        if (child is ListItem && child.marker != null) {
+          var end = i;
+          var longest = 0;
+          while (end < children.length) {
+            final cur = children[end];
+            if (cur is! ListItem || cur.marker == null) break;
+            longest = math.max(longest, cur.marker!.length);
+            end++;
+          }
+          for (var k = i; k < end; k++) {
+            lengths.putIfAbsent(children[k] as ListItem, () => longest);
+          }
+          i = end;
+        } else {
+          i++;
+        }
+      }
+      _columnMarkerLengths[children] = lengths;
     }
-    for (var k = index + 1; k < children.length && mate(children[k]); k++) {
-      longest = math.max(longest, (children[k] as ListItem).marker?.length ?? 0);
-    }
-    return longest;
+    return lengths[this] ?? 0;
   }
 }
 
@@ -250,6 +284,7 @@ class _RenderTaskBox extends RenderProxyBox {
 
 class _ListItemBox extends SingleChildRenderObjectWidget {
   const _ListItemBox({
+    required this.bullet,
     required this.fontSize,
     required this.listMarkerLength,
     required this.dotRise,
@@ -260,6 +295,7 @@ class _ListItemBox extends SingleChildRenderObjectWidget {
     required super.child,
   });
 
+  final ThemeBulletStyle bullet;
   final double fontSize;
   final int listMarkerLength;
   final double dotRise;
@@ -270,6 +306,7 @@ class _ListItemBox extends SingleChildRenderObjectWidget {
 
   @override
   RenderObject createRenderObject(BuildContext context) => _RenderListItem(
+    bullet: bullet,
     fontSize: fontSize,
     listMarkerLength: listMarkerLength,
     dotRise: dotRise,
@@ -282,6 +319,7 @@ class _ListItemBox extends SingleChildRenderObjectWidget {
   @override
   void updateRenderObject(BuildContext context, _RenderListItem renderObject) {
     renderObject
+      ..bullet = bullet
       ..fontSize = fontSize
       ..listMarkerLength = listMarkerLength
       ..dotRise = dotRise
@@ -292,8 +330,39 @@ class _ListItemBox extends SingleChildRenderObjectWidget {
   }
 }
 
+class _ParagraphEpoch {
+  int gen = 0;
+}
+
+final _paragraphEpochs = Expando<_ParagraphEpoch>('listParagraphEpoch');
+final _paragraphLaidOut = Expando<bool>('listParagraphLaidOut');
+
+/// Shared mutable column-width cache across one contiguous numbered run.
+/// Calling [invalidate] invalidates the whole run in O(1) (even from [detach],
+/// after the item has been unlinked from its parent).
+class _ListRunCache {
+  _ListRunCache(this.columnEm, {this.paragraph, this.paragraphText, this.paragraphEpoch, this.epoch = 0});
+
+  double? columnEm;
+  final RenderParagraph? paragraph;
+  final InlineSpan? paragraphText;
+  final _ParagraphEpoch? paragraphEpoch;
+  final int epoch;
+
+  bool get valid =>
+      columnEm != null &&
+      (paragraphEpoch == null || paragraphEpoch!.gen == epoch) &&
+      (paragraph == null || identical(paragraph!.text, paragraphText));
+
+  void invalidate() {
+    columnEm = null;
+    if (paragraphEpoch case final p?) p.gen++;
+  }
+}
+
 class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
   _RenderListItem({
+    required this._bullet,
     required this._fontSize,
     required this._listMarkerLength,
     required this._dotRise,
@@ -303,10 +372,18 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
     required this._textDirection,
   }) : super(null);
 
+  ThemeBulletStyle _bullet;
+  set bullet(ThemeBulletStyle value) {
+    if (value == _bullet) return;
+    _bullet = value;
+    markNeedsPaint();
+  }
+
   double _fontSize;
   set fontSize(double value) {
     if (value == _fontSize) return;
     _fontSize = value;
+    _runCache?.invalidate();
     markNeedsLayout();
   }
 
@@ -316,6 +393,7 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
   set listMarkerLength(int value) {
     if (value == _listMarkerLength) return;
     _listMarkerLength = value;
+    _runCache?.invalidate();
     markNeedsLayout();
   }
 
@@ -327,6 +405,22 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
 
   /// The column this item last laid out on, in ems.
   double? _laidOutEm;
+  _ListRunCache? _runCache;
+
+  RenderFlex? get _verticalColumn => switch (parent) {
+    final RenderFlex flex when flex.direction == Axis.vertical => flex,
+    _ => null,
+  };
+
+  RenderParagraph? _enclosingParagraph() {
+    if (_verticalColumn != null) return null;
+    var node = parent;
+    for (var depth = 0; node is! RenderParagraph; depth++) {
+      if (node == null || node is _RenderListItem || depth > 12) return null;
+      node = node.parent;
+    }
+    return node;
+  }
 
   /// The items of this item's list, this one included, of the same kind
   /// (numbered or bulleted). A top-level list is a column of its items (the
@@ -383,23 +477,19 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
 
   /// This item's run of same-kind items among [column]'s children.
   List<_RenderListItem> _neighboursIn(RenderFlex column) {
-    final children = <RenderBox>[];
-    for (var child = column.firstChild; child != null; child = column.childAfter(child)) {
-      children.add(child);
-    }
-    final index = children.indexOf(this);
-    if (index == -1) return [this];
     final numbered = _marker != null;
-    bool mate(RenderBox child) => child is _RenderListItem && (child._marker != null) == numbered;
-    var first = index;
-    while (first > 0 && mate(children[first - 1])) {
-      first -= 1;
+    bool mate(RenderBox? child) => child is _RenderListItem && (child._marker != null) == numbered;
+    RenderBox first = this;
+    while (true) {
+      final prev = column.childBefore(first);
+      if (!mate(prev)) break;
+      first = prev!;
     }
-    var last = index;
-    while (last + 1 < children.length && mate(children[last + 1])) {
-      last += 1;
+    final out = <_RenderListItem>[];
+    for (RenderBox? cursor = first; mate(cursor); cursor = column.childAfter(cursor)) {
+      out.add(cursor! as _RenderListItem);
     }
-    return [for (var k = first; k <= last; k++) children[k] as _RenderListItem];
+    return out;
   }
 
   /// The list's column, in ems: [listGutterEm], or the widest number plus
@@ -412,13 +502,27 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
     return math.max(listGutterEm, widest + _markerGapEm);
   }
 
+  _ListRunCache _newRunCache(double column) {
+    final paragraph = _enclosingParagraph();
+    final epoch = paragraph == null ? null : (_paragraphEpochs[paragraph] ??= _ParagraphEpoch());
+    return _ListRunCache(
+      column,
+      paragraph: paragraph,
+      paragraphText: paragraph?.text,
+      paragraphEpoch: epoch,
+      epoch: epoch?.gen ?? 0,
+    );
+  }
+
   /// A new or renumbered item can widen its list (it reached `10.`): the
   /// items already on the old column lay out again. Run while the tree is
   /// being built, never during layout.
   void _realignList() {
     final items = _listItems();
     final column = _columnEm(items);
+    final cache = _newRunCache(column);
     for (final item in items) {
+      item._runCache = cache;
       if (!identical(item, this) && item.attached && item._laidOutEm != null && item._laidOutEm != column) {
         item.markNeedsLayout();
       }
@@ -428,7 +532,42 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
   @override
   void attach(PipelineOwner owner) {
     super.attach(owner);
-    if (_marker != null) _realignList();
+    if (_marker == null) return;
+    final column = parent;
+    if (column is RenderFlex && column.direction == Axis.vertical) {
+      final prev = column.childBefore(this);
+      final next = column.childAfter(this);
+      final prevItem = prev is _RenderListItem && prev._marker != null ? prev : null;
+      final nextItem = next is _RenderListItem && next._marker != null ? next : null;
+      if (prevItem != null &&
+          nextItem == null &&
+          prevItem._laidOutEm != null &&
+          prevItem._runCache?.valid == true &&
+          prevItem._runCache?.columnEm == prevItem._laidOutEm &&
+          _markerEm + _markerGapEm <= prevItem._laidOutEm!) {
+        _runCache = prevItem._runCache;
+        return;
+      }
+      final prevHadState = prevItem != null && (prevItem._laidOutEm != null || prevItem._runCache != null);
+      final nextHadState = nextItem != null && (nextItem._laidOutEm != null || nextItem._runCache != null);
+      prevItem?._runCache?.invalidate();
+      nextItem?._runCache?.invalidate();
+      if (prevHadState || nextHadState) _realignList();
+      return;
+    }
+    final paragraph = _enclosingParagraph();
+    if (paragraph != null) {
+      final epoch = _paragraphEpochs[paragraph];
+      if (epoch != null) epoch.gen++;
+      if (_paragraphLaidOut[paragraph] == true) _realignList();
+    }
+  }
+
+  @override
+  void detach() {
+    _runCache?.invalidate();
+    _runCache = null;
+    super.detach();
   }
 
   double _dotRise;
@@ -444,6 +583,8 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
     _marker = value;
     _painter?.dispose();
     _painter = null;
+    _runCache?.invalidate();
+    if (value == null) _runCache = null;
     if (attached && value != null) _realignList();
     markNeedsLayout();
   }
@@ -454,6 +595,7 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
     _textScaler = value;
     _painter?.dispose();
     _painter = null;
+    _runCache?.invalidate();
     markNeedsLayout();
   }
 
@@ -468,6 +610,7 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
   set textDirection(TextDirection value) {
     if (value == _textDirection) return;
     _textDirection = value;
+    _runCache?.invalidate();
     markNeedsLayout();
   }
 
@@ -486,7 +629,20 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
 
   /// The list's column for this item's size, read fresh (intrinsics and dry
   /// layout run before or outside a layout pass).
-  double get _columnPx => _fontSize * _columnEm(_listItems());
+  double get _columnPx => _fontSize * _listColumnEm;
+
+  double get _listColumnEm {
+    if (_marker == null) return listGutterEm;
+    final cached = _runCache;
+    if (cached != null && cached.valid) return cached.columnEm!;
+    final items = _listItems();
+    final column = _columnEm(items);
+    final cache = _newRunCache(column);
+    for (final item in items) {
+      item._runCache = cache;
+    }
+    return column;
+  }
 
   @override
   Rect? get markerRect {
@@ -544,8 +700,12 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
 
   @override
   void performLayout() {
-    final columnEm = _columnEm(_listItems());
+    final columnEm = _listColumnEm;
     _laidOutEm = columnEm;
+    if (_marker != null) {
+      final paragraph = _enclosingParagraph();
+      if (paragraph != null) _paragraphLaidOut[paragraph] = true;
+    }
     _indentPx = _fontSize * columnEm;
     final child = this.child;
     if (child == null) {
@@ -584,7 +744,46 @@ class _RenderListItem extends RenderShiftedBox implements ListItemGeometry {
     final radius = _fontSize * 0.3125 / 2;
     final inset = _fontSize * 0.4375 + radius;
     final cx = ltr ? inset : size.width - inset;
-    context.canvas.drawCircle(offset + Offset(cx, _baseline - _dotRise), radius, Paint()..color = _dotColor);
+    final centre = offset + Offset(cx, _baseline - _dotRise);
+    final paint = Paint()..color = _dotColor;
+    // Drawn, not typed: a glyph could be missing from the pack's font.
+    switch (_bullet) {
+      case ThemeBulletStyle.dot:
+        context.canvas.drawCircle(centre, radius, paint);
+      case ThemeBulletStyle.square:
+        context.canvas.drawRect(Rect.fromCircle(center: centre, radius: radius), paint);
+      case ThemeBulletStyle.diamond:
+        final d = radius * 1.3;
+        context.canvas.drawPath(
+          Path()
+            ..moveTo(centre.dx, centre.dy - d)
+            ..lineTo(centre.dx + d, centre.dy)
+            ..lineTo(centre.dx, centre.dy + d)
+            ..lineTo(centre.dx - d, centre.dy)
+            ..close(),
+          paint,
+        );
+      case ThemeBulletStyle.dash || ThemeBulletStyle.arrow:
+        paint
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = _fontSize * 0.09
+          ..strokeCap = StrokeCap.round
+          ..strokeJoin = StrokeJoin.round;
+        if (_bullet == ThemeBulletStyle.dash) {
+          final half = Offset(_fontSize * 0.2, 0);
+          context.canvas.drawLine(centre - half, centre + half, paint);
+        } else {
+          final w = _fontSize * 0.1 * (ltr ? 1 : -1);
+          final h = _fontSize * 0.2;
+          context.canvas.drawPath(
+            Path()
+              ..moveTo(centre.dx - w, centre.dy - h)
+              ..lineTo(centre.dx + w, centre.dy)
+              ..lineTo(centre.dx - w, centre.dy + h),
+            paint,
+          );
+        }
+    }
   }
 
   @override

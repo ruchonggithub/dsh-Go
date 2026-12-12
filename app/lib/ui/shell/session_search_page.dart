@@ -14,6 +14,8 @@ import '../../state/sessions_state.dart';
 import '../common/app_sheet.dart';
 import '../common/empty_view.dart';
 import '../common/fade_in.dart';
+import '../common/pressable.dart';
+import '../common/scroll_edge_fade.dart';
 import '../common/side_insets.dart';
 import '../common/status_dot.dart';
 import '../theme/app_icons.dart';
@@ -25,11 +27,20 @@ import 'sessions_drawer.dart' show sessionSelectionColor, sessionTitle;
 /// "搜索对话" at the top of the sessions drawer. Opens [SessionSearchPage];
 /// picking a result opens that conversation and closes the drawer.
 class SessionSearchBar extends ConsumerWidget {
-  const SessionSearchBar({super.key, required this.onClose, this.padding = const EdgeInsets.fromLTRB(10, 2, 10, 6)});
+  const SessionSearchBar({
+    super.key,
+    required this.onClose,
+    this.padding = const EdgeInsets.fromLTRB(10, 2, 10, 6),
+    this.trailing,
+  });
 
   /// Closes the drawer.
   final VoidCallback onClose;
   final EdgeInsetsGeometry padding;
+
+  /// A key beside the bar, outside it (the list's options when nothing else
+  /// in the drawer has room for them).
+  final Widget? trailing;
 
   Future<void> _open(BuildContext context, WidgetRef ref) async {
     final sessionId = await showSessionSearch(context);
@@ -43,37 +54,45 @@ class SessionSearchBar extends ConsumerWidget {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final tertiary = DshColors.of(context).textTertiary;
-    return Padding(
-      padding: padding,
-      child: Semantics(
-        button: true,
-        label: l10n.shellSearchChats,
+    final bar = Semantics(
+      button: true,
+      label: l10n.shellSearchChats,
+      onTap: () => _open(context, ref),
+      excludeSemantics: true,
+      child: GlassSurface(
+        tier: GlassTier.pill,
+        stadium: true,
         onTap: () => _open(context, ref),
-        excludeSemantics: true,
-        child: GlassSurface(
-          tier: GlassTier.pill,
-          stadium: true,
-          onTap: () => _open(context, ref),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          child: ConstrainedBox(
-            constraints: const BoxConstraints(minHeight: 40),
-            child: Row(
-              children: [
-                Icon(AppIcons.search, size: 20, color: tertiary),
-                const SizedBox(width: 8),
-                Flexible(
-                  child: Text(
-                    l10n.shellSearchChats,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.bodyMedium?.copyWith(color: tertiary),
-                  ),
+        padding: const EdgeInsets.symmetric(horizontal: 12),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 40),
+          child: Row(
+            children: [
+              Icon(AppIcons.search, size: 20, color: tertiary),
+              const SizedBox(width: 8),
+              Flexible(
+                child: Text(
+                  l10n.shellSearchChats,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyMedium?.copyWith(color: tertiary),
                 ),
-              ],
-            ),
+              ),
+            ],
           ),
         ),
       ),
+    );
+    return Padding(
+      padding: padding,
+      child: trailing == null
+          ? bar
+          : Row(
+              children: [
+                Expanded(child: bar),
+                trailing!,
+              ],
+            ),
     );
   }
 }
@@ -206,10 +225,12 @@ class _SessionSearchPageState extends ConsumerState<SessionSearchPage> {
                   ),
                 ),
                 Expanded(
-                  child: _SearchBody(
-                    now: widget.now,
-                    archivedOnly: widget.archivedOnly,
-                    onPick: (id) => Navigator.of(context).pop(id),
+                  child: ScrollEdgeFade(
+                    child: _SearchBody(
+                      now: widget.now,
+                      archivedOnly: widget.archivedOnly,
+                      onPick: (id) => Navigator.of(context).pop(id),
+                    ),
                   ),
                 ),
               ],
@@ -336,7 +357,7 @@ class _SearchBody extends ConsumerWidget {
     }
     if (sessions.value == null) return _Notice(icon: AppIcons.loading, title: l10n.shellLoadingChatsEllipsis);
 
-    final archived = ref.read(sessionsProvider.notifier).archivedSessions;
+    late final archived = ref.read(sessionsProvider.notifier).archivedSessions;
     final results = !archivedOnly
         ? view.results
         : SessionSearchResults(
@@ -377,17 +398,21 @@ class _SearchBody extends ConsumerWidget {
       onTap: () => r.archived ? _openArchived(context, ref, r.session) : onPick(r.session.sessionId),
     );
     final side = SessionSearchPage.sideFor(MediaQuery.sizeOf(context).width);
-    return ListView(
+    final activeCount = results.active.length;
+    final footerIndex = results.length + (results.archived.isEmpty ? 0 : 1);
+    return ListView.builder(
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       padding: EdgeInsets.fromLTRB(side, 4, side, MediaQuery.paddingOf(context).bottom + 24),
-      children: [
-        // The first page of hits rises in; later keystrokes just update.
-        ...FadeInList.wrap([
-          for (final r in results.active) tile(r),
-          if (results.archived.isNotEmpty) ...[_Eyebrow(l10n.shellArchived), for (final r in results.archived) tile(r)],
-        ]),
-        _ContentFooter(view: view),
-      ],
+      itemCount: footerIndex + 1,
+      itemBuilder: (context, i) {
+        if (i == footerIndex) return _ContentFooter(view: view);
+        final row = i < activeCount
+            ? tile(results.active[i])
+            : i == activeCount
+            ? _Eyebrow(l10n.shellArchived)
+            : tile(results.archived[i - activeCount - 1]);
+        return FadeSlideIn(index: i, child: row);
+      },
     );
   }
 
@@ -514,77 +539,95 @@ class SearchResultTile extends StatelessWidget {
       ].join(l10n.shellSemanticsSeparator),
       excludeSemantics: true,
       onTap: onTap,
-      child: Material(
-        type: MaterialType.transparency,
-        child: InkWell(
-          onTap: onTap,
-          customBorder: shape,
-          child: Ink(
-            decoration: ShapeDecoration(
-              color: current ? sessionSelectionColor(context) : Colors.transparent,
-              shape: shape,
-            ),
-            padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: HighlightedText(
-                        title,
-                        ranges: session.title == null ? const [] : matchRanges(title, terms),
-                        maxLines: 1,
-                        style: theme.textTheme.bodyLarge!.copyWith(
-                          fontSize: 15,
-                          height: 1.4,
-                          color: result.archived ? scheme.onSurfaceVariant : scheme.onSurface,
-                          fontWeight: current ? FontWeight.w600 : FontWeight.w500,
-                        ),
-                        highlight: hit,
-                      ),
-                    ),
-                    if (session.running) ...[const SizedBox(width: 8), const StatusDot(tone: StatusTone.busy, size: 7)],
-                    const SizedBox(width: 10),
-                    Text(
-                      date,
-                      style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
-                    ),
-                  ],
-                ),
-                if (folder != null) ...[
-                  const SizedBox(height: 2),
+      child: Pressable(
+        scale: 0.985,
+        behavior: HitTestBehavior.translucent,
+        child: Material(
+          type: MaterialType.transparency,
+          child: InkWell(
+            onTap: onTap,
+            splashFactory: rowSplash(context),
+            customBorder: shape,
+            child: TweenAnimationBuilder<double>(
+              key: ValueKey(session.sessionId),
+              tween: Tween(end: current ? 1 : 0),
+              duration: AppMotion.of(context, AppMotion.quick),
+              curve: AppMotion.std,
+              builder: (context, t, child) {
+                final fill = sessionSelectionColor(context);
+                return Ink(
+                  decoration: ShapeDecoration(
+                    color: fill.withValues(alpha: fill.a * t),
+                    shape: shape,
+                  ),
+                  padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
+                  child: child,
+                );
+              },
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
                   Row(
                     children: [
-                      Icon(AppIcons.workspace, size: 13, color: colors.textTertiary),
-                      const SizedBox(width: 4),
-                      Flexible(
+                      Expanded(
                         child: HighlightedText(
-                          folder,
-                          ranges: matchRanges(folder, terms),
+                          title,
+                          ranges: session.title == null ? const [] : matchRanges(title, terms),
                           maxLines: 1,
-                          style: theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary),
+                          style: theme.textTheme.bodyLarge!.copyWith(
+                            fontSize: 15,
+                            height: 1.4,
+                            color: result.archived ? scheme.onSurfaceVariant : scheme.onSurface,
+                            fontWeight: current ? FontWeight.w600 : FontWeight.w500,
+                          ),
                           highlight: hit,
                         ),
                       ),
+                      if (session.running) ...[
+                        const SizedBox(width: 8),
+                        const StatusDot(tone: StatusTone.busy, size: 7),
+                      ],
+                      const SizedBox(width: 10),
+                      Text(
+                        date,
+                        style: AppType.tabular(theme.textTheme.labelSmall!.copyWith(color: colors.textTertiary)),
+                      ),
                     ],
                   ),
-                ],
-                if (excerpt != null) ...[
-                  const SizedBox(height: 3),
-                  HighlightedText(
-                    excerpt.text,
-                    ranges: excerpt.ranges,
-                    maxLines: 2,
-                    style: theme.textTheme.bodySmall!.copyWith(
-                      fontSize: 13,
-                      height: 1.45,
-                      color: scheme.onSurfaceVariant,
+                  if (folder != null) ...[
+                    const SizedBox(height: 2),
+                    Row(
+                      children: [
+                        Icon(AppIcons.workspace, size: 13, color: colors.textTertiary),
+                        const SizedBox(width: 4),
+                        Flexible(
+                          child: HighlightedText(
+                            folder,
+                            ranges: matchRanges(folder, terms),
+                            maxLines: 1,
+                            style: theme.textTheme.bodySmall!.copyWith(color: colors.textTertiary),
+                            highlight: hit,
+                          ),
+                        ),
+                      ],
                     ),
-                    highlight: hit,
-                  ),
+                  ],
+                  if (excerpt != null) ...[
+                    const SizedBox(height: 3),
+                    HighlightedText(
+                      excerpt.text,
+                      ranges: excerpt.ranges,
+                      maxLines: 2,
+                      style: theme.textTheme.bodySmall!.copyWith(
+                        fontSize: 13,
+                        height: 1.45,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                      highlight: hit,
+                    ),
+                  ],
                 ],
-              ],
+              ),
             ),
           ),
         ),
@@ -633,8 +676,9 @@ class HighlightedText extends StatelessWidget {
 /// `yyyy/M/d`.
 String searchDateLabel(DateTime at, DateTime now) {
   final local = at.toLocal();
-  final today = DateTime(now.year, now.month, now.day);
-  final day = DateTime(local.year, local.month, local.day);
+  // Compare calendar dates on a fixed-length day axis, including across DST.
+  final today = DateTime.utc(now.year, now.month, now.day);
+  final day = DateTime.utc(local.year, local.month, local.day);
   final diff = today.difference(day).inDays;
   if (diff <= 0) return '${local.hour.toString().padLeft(2, '0')}:${local.minute.toString().padLeft(2, '0')}';
   if (diff == 1) return appL10n.commonYesterday;

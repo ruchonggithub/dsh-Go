@@ -7,6 +7,8 @@ import 'regex/regex_engine.dart';
 import 'regex_library.dart' show TavernDisplayResult, TavernRegexDiagnostic;
 import 'state.dart';
 
+part 'script_helper_generation.dart';
+
 typedef TavernJsonObject = Map<String, Object?>;
 
 enum TavernVariableScope { global, character, chat, message, script }
@@ -50,17 +52,53 @@ enum TavernScriptErrorCode {
   hookFailure,
 }
 
-/// Persistent script identity. An iframe instance is deliberately not a key.
+enum TavernScriptPresetCarrierKind { inline, working }
+
+/// A current preset's actual carrier when it is not a saved preset record.
+/// Null chatId means the global carrier, including chats inheriting that slot.
+/// Working ids belong to one engine lifetime and never enter helper raw JSON.
+class TavernScriptPresetCarrier {
+  const TavernScriptPresetCarrier.inline({this.chatId}) : kind = TavernScriptPresetCarrierKind.inline, workingId = null;
+  const TavernScriptPresetCarrier.working({this.chatId, required String this.workingId})
+    : kind = TavernScriptPresetCarrierKind.working;
+
+  final TavernScriptPresetCarrierKind kind;
+  final String? chatId;
+  final String? workingId;
+  TavernJsonObject toJson() => {'kind': kind.name, 'chatId': ?chatId, 'workingId': ?workingId};
+  @override
+  bool operator ==(Object other) =>
+      other is TavernScriptPresetCarrier &&
+      kind == other.kind &&
+      chatId == other.chatId &&
+      workingId == other.workingId;
+  @override
+  int get hashCode => Object.hash(kind, chatId, workingId);
+}
+
+/// Script identity in its real store. An iframe instance is not a key.
+/// Without presetCarrier, a preset owner retains its saved-record semantics.
 class TavernScriptOwner {
-  const TavernScriptOwner({required this.kind, required this.scriptId, this.assetId});
+  const TavernScriptOwner({required this.kind, required this.scriptId, this.assetId, this.presetCarrier});
   final TavernScriptOwnerKind kind;
   final String? assetId;
   final String scriptId;
+  final TavernScriptPresetCarrier? presetCarrier;
+  TavernJsonObject toJson() => {
+    'kind': kind.name,
+    'scriptId': scriptId,
+    'assetId': ?assetId,
+    'presetCarrier': ?presetCarrier?.toJson(),
+  };
   @override
   bool operator ==(Object other) =>
-      other is TavernScriptOwner && kind == other.kind && assetId == other.assetId && scriptId == other.scriptId;
+      other is TavernScriptOwner &&
+      kind == other.kind &&
+      assetId == other.assetId &&
+      scriptId == other.scriptId &&
+      presetCarrier == other.presetCarrier;
   @override
-  int get hashCode => Object.hash(kind, assetId, scriptId);
+  int get hashCode => Object.hash(kind, assetId, scriptId, presetCarrier);
 }
 
 class TavernScriptContextSpec {
@@ -187,6 +225,53 @@ class TavernScriptMessage {
       ? _scriptObject(_rawData)
       : null;
   TavernJsonObject get extra => _scriptObject(_extra);
+}
+
+/// An island can index all swipes before it knows which ones it will display.
+extension TavernScriptSwipeData on TavernScriptSwipe {
+  TavernJsonObject? deferredData() => runtimeType == TavernScriptSwipe ? _deferredData(hasData, _rawData) : data;
+}
+
+/// A detached copy with the same contents as [TavernScriptMessage.data],
+/// copied on first access. Custom message implementations keep their getter.
+extension TavernScriptMessageData on TavernScriptMessage {
+  TavernJsonObject? deferredData() => runtimeType == TavernScriptMessage ? _deferredData(hasData, _rawData) : data;
+}
+
+TavernJsonObject? _deferredData(bool present, Object? raw) {
+  if (!present) return <String, Object?>{};
+  if (raw is! TavernJsonObject) return null;
+  return raw.isEmpty ? <String, Object?>{} : _DeferredData(raw);
+}
+
+final class _DeferredData extends MapBase<String, Object?> {
+  _DeferredData(this._data);
+  TavernJsonObject _data;
+  bool _detached = false;
+
+  TavernJsonObject get _owned {
+    if (!_detached) {
+      _data = _scriptObject(_data);
+      _detached = true;
+    }
+    return _data;
+  }
+
+  @override
+  Iterable<String> get keys => _owned.keys;
+  @override
+  Object? operator [](Object? key) => _owned[key];
+  @override
+  void operator []=(String key, Object? value) {
+    _owned[key] = value;
+  }
+
+  @override
+  void forEach(void Function(String, Object?) action) => _owned.forEach(action);
+  @override
+  Object? remove(Object? key) => _owned.remove(key);
+  @override
+  void clear() => _owned.clear();
 }
 
 class TavernScriptMessagePage {
@@ -365,6 +450,28 @@ class TavernScriptSnapshot {
        variableSnapshots = List.unmodifiable(variableSnapshots),
        memberCharacterIds = List.unmodifiable(memberCharacterIds),
        _resourceRefs = _scriptObject(resourceRefs);
+
+  /// Derives a new chat state while retaining the captured resource values.
+  /// Resource getters remain detached even when snapshots share that capture.
+  TavernScriptSnapshot.withState(
+    TavernScriptSnapshot previous, {
+    required this.lastSeq,
+    String? pathRevision,
+    List<TavernScriptMessage>? messages,
+    List<TavernVariableSnapshot>? variableSnapshots,
+    required this.capabilities,
+  }) : context = previous.context,
+       engineEpoch = previous.engineEpoch,
+       pathRevision = pathRevision ?? previous.pathRevision,
+       messages = messages == null ? previous.messages : List.unmodifiable(messages),
+       variableSnapshots = variableSnapshots == null
+           ? previous.variableSnapshots
+           : List.unmodifiable(variableSnapshots),
+       presetId = previous.presetId,
+       personaId = previous.personaId,
+       memberCharacterIds = previous.memberCharacterIds,
+       _resourceRefs = previous._resourceRefs;
+
   final TavernScriptContext context;
   final String engineEpoch;
   final int lastSeq;
@@ -377,6 +484,14 @@ class TavernScriptSnapshot {
   final TavernJsonObject _resourceRefs;
   final TavernScriptCapabilities capabilities;
   TavernJsonObject get resourceRefs => _scriptObject(_resourceRefs);
+
+  /// A deferred copy of one resource. Clients need not retain the full
+  /// message path or clone unrelated resources to read it later.
+  Object? Function() resourceReader(String key) {
+    final value = _resourceRefs[key];
+    return () => _scriptCopy(value);
+  }
+
 }
 
 class TavernScriptDelta {
@@ -1154,7 +1269,7 @@ class TavernScriptButtonsSnapshot {
   final String version;
   final List<TavernScriptButton> buttons;
   TavernJsonObject toJson() => {
-    'owner': {'kind': owner.kind.name, 'scriptId': owner.scriptId, 'assetId': ?owner.assetId},
+    'owner': owner.toJson(),
     'version': version,
     'buttons': [for (final button in buttons) button.toJson()],
   };
@@ -1547,6 +1662,8 @@ class TavernScriptGenerationResult {
     this.reasoning,
     this.usage,
     this.finishReason,
+    this.helperMetadata,
+    this.helperReturnReasoning = false,
     List<TavernScriptIssue> hookIssues = const [],
   }) : hookIssues = List.unmodifiable(hookIssues);
   final String id, text;
@@ -1554,6 +1671,13 @@ class TavernScriptGenerationResult {
   final TavernUsage? usage;
   final TavernScriptGenerationOrigin origin;
   final List<TavernScriptIssue> hookIssues;
+  final TavernHelperGenerationMetadata? helperMetadata;
+  final bool helperReturnReasoning;
+  Object toHelperValue() => (helperMetadata ?? TavernHelperGenerationMetadata()).toHelperValue(
+    content: text,
+    reasoning: reasoning,
+    shouldReturnReasoning: helperReturnReasoning,
+  );
 }
 
 enum TavernScriptInjectionPosition { inChat, scanOnly, beforeMain, afterMain }

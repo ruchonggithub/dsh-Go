@@ -85,6 +85,40 @@ class StoredNode {
   final Map<String, Object?> original;
 }
 
+/// A validated node in one newly imported tree, ordered after its parent.
+/// The importer owns these JSON values through the synchronous batch write.
+class StoredChatImportNode {
+  const StoredChatImportNode({
+    required this.key,
+    required this.parentKey,
+    required this.role,
+    required this.speaker,
+    required this.text,
+    required this.at,
+    required this.hidden,
+    required this.state,
+    required this.extra,
+    required this.original,
+    this.reasoning,
+    this.speakerCharacterId,
+    this.usage,
+  });
+
+  final String key;
+  final String? parentKey;
+  final TavernRole role;
+  final String speaker;
+  final String text;
+  final String? reasoning;
+  final String? speakerCharacterId;
+  final DateTime at;
+  final bool hidden;
+  final TavernUsage? usage;
+  final Map<String, Object?> state;
+  final Map<String, Object?> extra;
+  final Map<String, Object?> original;
+}
+
 /// The finite history inputs consumed by display macros. All nodes are
 /// detached display projections, without inspection or original body copies.
 class StoredDisplayHistory {
@@ -113,9 +147,14 @@ class StoredHistoryLink {
     required this.hidden,
     required this.isSystem,
     this.selectedChildId,
+    this.speakerCharacterId,
+    this.seq = 0,
+    this.sourceEpoch = 0,
+    this.contentVersion = 0,
   });
   final String nodeId;
-  final String? selectedChildId;
+  final int seq, sourceEpoch, contentVersion;
+  final String? selectedChildId, speakerCharacterId;
   final TavernRole role;
   final String speaker;
   final bool hidden;
@@ -207,6 +246,11 @@ class StoredAgentRun {
   Map<String, Object?> get result => jsonDecode(_result) as Map<String, Object?>;
 }
 
+/// Selects a swipe for event dispatch and returns the sibling, before any remembered descendants.
+extension ChatStoreSwipeSelection on ChatStore {
+  String selectSiblingForEvent(String chatId, String nodeId, int index) => _selectSibling(chatId, nodeId, index);
+}
+
 /// The SQLite owner. Methods are synchronous so a tree edit and its remembered
 /// path cannot be interleaved by a streaming callback on this isolate.
 ///
@@ -241,7 +285,7 @@ class ChatStore {
     return ChatStore._(database, clock: clock, createId: createId);
   }
 
-  static const schemaVersion = 16;
+  static const schemaVersion = 18;
 
   // Keys are destination versions. Future upgrades register every successor
   // here and increase schemaVersion; no existing schema is dropped or replayed.
@@ -263,15 +307,22 @@ class ChatStore {
     14: _gameplayBindingSchema,
     15: _gameplayWorldInfoPolicySchema,
     16: _gameplayCastImportsSchema,
+    17: _authoringPayloadSchema,
+    18: _spresetToolSchema,
   };
   static const _schemaV12 = '$_authoringRunSchema\n$_authoringSeedSchema';
   final Database _db;
   final DateTime Function() _clock;
   final String Function() _createId;
   final _changes = StreamController<String>.broadcast();
+  final _chatCommits = StreamController<({String chatId, bool bodyOnly})>.broadcast();
   final _presetChanges = StreamController<void>.broadcast();
   final _changedChats = <String>{};
   final _displayVersions = <String, Object>{};
+  Object _presetVersion = Object();
+
+  /// Committed preset-library identity; unchanged by ordinary chat writes.
+  Object get presetVersion => _transactionDepth == 0 ? _presetVersion : Object();
   var _presetsChanged = false;
   var _transactionDepth = 0;
   ({Object error, StackTrace stackTrace})? _transactionFailure;
@@ -287,6 +338,10 @@ class ChatStore {
   void Function(Set<String> chatIds, bool presetsChanged)? committedObserver;
 
   Stream<String> get changes => _changes.stream;
+
+  /// The same committed chat changes with their original transaction kind.
+  /// Body checkpoints are separate outer transactions and only update text.
+  Stream<({String chatId, bool bodyOnly})> get chatCommits => _chatCommits.stream;
 
   /// Preset records and selections changed in a committed outer transaction.
   /// Several edits in one transaction emit once; rolled-back edits never emit.
@@ -305,15 +360,23 @@ class ChatStore {
     _db.execute('PRAGMA journal_mode = WAL');
     _db.execute('PRAGMA synchronous = FULL');
     if (plan.isNotEmpty) {
-      transaction(() {
-        // Another connection may have upgraded while BEGIN IMMEDIATE waited.
-        // Build the executable plan from the version under the acquired lock.
-        final lockedVersion = _db.select('PRAGMA user_version').first['user_version'] as int;
-        for (final step in _migrationPlan(lockedVersion)) {
-          _db.execute(step.sql);
-          _db.execute('PRAGMA user_version = ${step.version}');
-        }
-      });
+      final rebuildRequests = plan.any((step) => step.version == 18);
+      if (rebuildRequests) _db.execute('PRAGMA foreign_keys = OFF');
+      try {
+        transaction(() {
+          // Another connection may have upgraded while BEGIN IMMEDIATE waited.
+          final lockedVersion = _db.select('PRAGMA user_version').first['user_version'] as int;
+          for (final step in _migrationPlan(lockedVersion)) {
+            _db.execute(step.sql);
+            _db.execute('PRAGMA user_version = ${step.version}');
+          }
+          if (rebuildRequests && _db.select('PRAGMA foreign_key_check').isNotEmpty) {
+            throw StateError('Schema migration would break existing foreign keys.');
+          }
+        });
+      } finally {
+        if (rebuildRequests) _db.execute('PRAGMA foreign_keys = ON');
+      }
     }
     _recoverPendingNodes();
   }
@@ -323,7 +386,9 @@ class ChatStore {
   // the unchanged FTS trigger's correct OLD values. Do not attach a previous
   // continuation's completed inspection or usage to a recovered partial body.
   void _recoverPendingNodes() {
-    if (_db.select('SELECT 1 FROM nodes WHERE stream_text IS NOT NULL OR deleted_by IS NOT NULL LIMIT 1').isEmpty &&
+    // Each arm can use its own partial index, even when both are empty.
+    if (_db.select('''SELECT 1 FROM nodes WHERE stream_text IS NOT NULL
+        UNION ALL SELECT 1 FROM nodes WHERE deleted_by IS NOT NULL LIMIT 1''').isEmpty &&
         _db.select('SELECT 1 FROM deleted_subtrees LIMIT 1').isEmpty &&
         !hasPendingToolRecords()) {
       return;
@@ -467,6 +532,7 @@ class ChatStore {
       // the successful COMMIT. Streaming bodies change the same read view.
       if (depth == 0) {
         if (_presetsChanged) {
+          _presetVersion = Object();
           _displayVersions.clear();
         } else {
           for (final chatId in _changedChats) {
@@ -521,6 +587,7 @@ class ChatStore {
       }
       for (final chatId in changed) {
         _changes.add(chatId);
+        _chatCommits.add((chatId: chatId, bodyOnly: bodyOnly));
       }
       if (presetsChanged) {
         _presetChanges.add(null);
@@ -944,7 +1011,18 @@ class ChatStore {
 
   /// Revision of the committed tree/content/state view. Bridge tokens add an
   /// engine epoch; this integer is never exposed to JavaScript as a Number.
-  int treeRevision(String chatId) => _chatRow(chatId)['tree_revision'] as int;
+  int treeRevision(String chatId) => _chatRow(chatId, columns: 'c.tree_revision')['tree_revision'] as int;
+
+  /// Current host identity without materializing the chat's JSON documents.
+  /// This is a fresh SQL read, including inside a managed transaction.
+  String chatCharacterId(String chatId) => _chatRow(chatId, columns: 'c.character_id')['character_id'] as String;
+
+  /// Current selection without materializing the chat's JSON documents.
+  String? chatCurrentLeafId(String chatId) =>
+      _chatRow(chatId, columns: 'c.current_leaf_id')['current_leaf_id'] as String?;
+
+  /// Detached variables from the real carrier, without decoding chat metadata.
+  Map<String, Object?> chatVariables(String chatId) => _map(_chatRow(chatId, columns: 'c.variables')['variables']);
 
   /// Allocates an identity without adding a row. A batch can prepare all state
   /// reports against their actual node ids before its first INSERT.
@@ -958,7 +1036,7 @@ class ChatStore {
   TavernGroupChat? groupChat(String chatId) {
     _ensureOpen();
     final rows = _db.select(
-      '''SELECT g.*, c.character_id, char(1) || c.title AS title
+      '''SELECT g.*, char(1) || c.character_id AS character_id, char(1) || c.title AS title
       FROM group_chats g JOIN chats c ON c.id = g.chat_id WHERE g.chat_id = ?''',
       [chatId],
     );
@@ -967,14 +1045,18 @@ class ChatStore {
     return TavernGroupChat(
       chatId: chatId,
       title: _unguardText(row['title'])!,
-      hostCharacterId: row['character_id'] as String,
+      hostCharacterId: _unguardText(row['character_id'])!,
       activation: TavernGroupActivation.values.byName(row['activation'] as String),
       maxSpeakersPerTurn: row['max_speakers'] as int,
       allowSelfResponses: row['allow_self_responses'] == 1,
       members: [
-        for (final member in _db.select('SELECT * FROM group_members WHERE chat_id = ? ORDER BY position', [chatId]))
+        for (final member in _db.select(
+          '''SELECT char(1) || character_id AS character_id, talkativeness, muted, model_role
+             FROM group_members WHERE chat_id = ? ORDER BY position''',
+          [chatId],
+        ))
           TavernGroupMember(
-            characterId: member['character_id'] as String,
+            characterId: _unguardText(member['character_id'])!,
             talkativeness: (member['talkativeness'] as num).toDouble(),
             muted: member['muted'] == 1,
             modelRole: TavernGroupModelRole.values.byName(member['model_role'] as String),
@@ -985,8 +1067,10 @@ class ChatStore {
 
   void saveGroup(TavernGroupChat group) {
     transaction(() {
-      final chat = _chatRow(group.chatId);
-      if (chat['character_id'] != group.hostCharacterId) throw StateError('A group host cannot be rebound.');
+      final chat = _chatRow(group.chatId, columns: 'char(1) || c.character_id AS character_id');
+      if (_unguardText(chat['character_id']) != group.hostCharacterId) {
+        throw StateError('A group host cannot be rebound.');
+      }
       _db.execute(
         '''INSERT INTO group_chats (chat_id, activation, max_speakers, allow_self_responses)
         VALUES (?, ?, ?, ?) ON CONFLICT(chat_id) DO UPDATE SET
@@ -1049,6 +1133,20 @@ class ChatStore {
     ];
   }
 
+  /// When the person's own messages were sent, in [from, to). A message older
+  /// than its chat came in with an imported chat, so it was sent elsewhere.
+  List<DateTime> sentTimes(DateTime from, DateTime to) {
+    _ensureOpen();
+    return [
+      for (final row in _db.select(
+        '''SELECT n.at FROM nodes n JOIN chats c ON c.id = n.chat_id
+          WHERE n.role = 'user' AND n.deleted_by IS NULL AND n.at >= c.created_at AND n.at >= ? AND n.at < ?''',
+        [from.millisecondsSinceEpoch, to.millisecondsSinceEpoch],
+      ))
+        _date(row['at']),
+    ];
+  }
+
   /// Counts and recency for the character picker without loading message text.
   Map<String, ({int count, DateTime lastAt})> characterChatStats() {
     _ensureOpen();
@@ -1077,10 +1175,16 @@ class ChatStore {
   List<TavernChatSummary> listChats({String? characterId}) {
     _ensureOpen();
     final rows = _db.select(
-      '''SELECT c.id, c.character_id, char(1) || c.title AS title, c.updated_at,
+      '''SELECT char(1) || c.id AS id, char(1) || c.character_id AS character_id,
+                char(1) || c.title AS title, c.updated_at,
                 char(1) || COALESCE(n.stream_text, n.text) AS last_text, COALESCE(n.depth, 0) AS message_count,
-                EXISTS(SELECT 1 FROM group_chats g WHERE g.chat_id = c.id) AS is_group
+                CASE WHEN g.chat_id IS NOT NULL THEN (
+                  SELECT json_group_array(character_id) FROM (
+                    SELECT character_id FROM group_members WHERE chat_id = g.chat_id ORDER BY position
+                  )
+                ) END AS members
          FROM chats c LEFT JOIN nodes n ON n.id = c.current_leaf_id AND n.deleted_by IS NULL
+         LEFT JOIN group_chats g ON g.chat_id = c.id
          WHERE (? IS NULL OR c.character_id = ? OR EXISTS(
            SELECT 1 FROM group_members m WHERE m.chat_id = c.id AND m.character_id = ?))
          ORDER BY c.updated_at DESC, c.id''',
@@ -1089,16 +1193,16 @@ class ChatStore {
     return [
       for (final row in rows)
         TavernChatSummary(
-          id: row['id'] as String,
-          characterId: row['character_id'] as String,
+          id: _unguardText(row['id'])!,
+          characterId: _unguardText(row['character_id'])!,
           title: _unguardText(row['title'])!,
           updatedAt: _date(row['updated_at']),
           lastText: _unguardText(row['last_text']),
           messageCount: row['message_count'] as int,
-          kind: row['is_group'] == 1 ? TavernChatKind.group : TavernChatKind.single,
-          memberCharacterIds: row['is_group'] == 1
-              ? [for (final member in groupChat(row['id'] as String)!.members) member.characterId]
-              : const [],
+          kind: row['members'] == null ? TavernChatKind.single : TavernChatKind.group,
+          memberCharacterIds: row['members'] == null
+              ? const []
+              : (jsonDecode(row['members'] as String) as List).cast<String>(),
         ),
     ];
   }
@@ -1157,33 +1261,28 @@ class ChatStore {
   }) {
     return transaction(() {
       final chat = _chatRow(chatId);
-      final parent = parentId == null ? null : _nodeRow(chatId, parentId);
+      final parent = parentId == null ? null : _nodeRow(chatId, parentId, columns: 'n.depth');
       final depth = parent == null ? 1 : (parent['depth'] as int) + 1;
       final nodeId = id ?? _createId();
       final encodedExtra = _encodeNodeExtra(extra, chatId, nodeId);
-      _db.execute(
-        '''INSERT INTO nodes
-           (id, chat_id, parent_id, depth, role, speaker, text, reasoning, at, hidden, usage, reported_usage, display_context, extra, original, speaker_character_id)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''',
-        [
-          nodeId,
-          chatId,
-          parentId,
-          depth,
-          role.name,
-          speaker,
-          text,
-          reasoning,
-          (at ?? _clock()).millisecondsSinceEpoch,
-          hidden ? 1 : 0,
-          _encodeUsage(usage),
-          encodedExtra.reportedUsage,
-          encodedExtra.displayContext,
-          encodedExtra.raw,
-          jsonEncode(original),
-          role == TavernRole.character ? speakerCharacterId : null,
-        ],
-      );
+      _db.execute(_insertNodeSql, [
+        nodeId,
+        chatId,
+        parentId,
+        depth,
+        role.name,
+        speaker,
+        text,
+        reasoning,
+        (at ?? _clock()).millisecondsSinceEpoch,
+        hidden ? 1 : 0,
+        _encodeUsage(usage),
+        encodedExtra.reportedUsage,
+        encodedExtra.displayContext,
+        encodedExtra.raw,
+        jsonEncode(original),
+        role == TavernRole.character ? speakerCharacterId : null,
+      ]);
       final parentSnapshot = parentId == null ? null : _nodeStateSnapshot(chatId, parentId);
       final parentState = parentSnapshot?.state ?? <String, Object?>{};
       final currentState = state ?? parentState;
@@ -1209,6 +1308,66 @@ class ChatStore {
       return message(chatId, nodeId);
     });
   }
+
+  /// Writes an already prepared, parent-first import tree without rereading
+  /// each parent or decoding a message which the importer only needs by id.
+  /// The outer codec transaction still owns all trees and final selections.
+  Map<String, String> appendImportedNodes(String chatId, List<StoredChatImportNode> nodes) => transaction(() {
+    chatCharacterId(chatId);
+    final written = <String, ({String id, int depth, Map<String, Object?> state})>{};
+    final insertNode = _db.prepare(_insertNodeSql);
+    try {
+      final insertState = _db.prepare('INSERT INTO node_states (node_id, delta_json, full_json) VALUES (?, ?, ?)');
+      try {
+        int? updatedAt;
+        var treeChanges = 0;
+        for (final node in nodes) {
+          final parent = node.parentKey == null ? null : written[node.parentKey]!;
+          final depth = parent == null ? 1 : parent.depth + 1;
+          final id = _createId();
+          final encodedExtra = _encodeNodeExtra(node.extra, chatId, id);
+          insertNode.execute([
+            id,
+            chatId,
+            parent?.id,
+            depth,
+            node.role.name,
+            node.speaker,
+            node.text,
+            node.reasoning,
+            node.at.millisecondsSinceEpoch,
+            node.hidden ? 1 : 0,
+            _encodeUsage(node.usage),
+            encodedExtra.reportedUsage,
+            encodedExtra.displayContext,
+            encodedExtra.raw,
+            jsonEncode(node.original),
+            node.role == TavernRole.character ? node.speakerCharacterId : null,
+          ]);
+          // All parents are new in this tree, so depth checkpoints already
+          // bound the reconstruction chain to at most nineteen deltas.
+          insertState.execute([
+            id,
+            jsonEncode(_stateDiff(parent?.state ?? const <String, Object?>{}, node.state)),
+            depth == 1 || depth % 20 == 0 ? jsonEncode(node.state) : null,
+          ]);
+          // Preserve each clock call in its original position; only the
+          // repeated update of this newly imported chat is combined.
+          updatedAt = _clock().millisecondsSinceEpoch;
+          treeChanges++;
+          written[node.key] = (id: id, depth: depth, state: node.state);
+        }
+        if (updatedAt != null) {
+          _touchAt(chatId, updatedAt, treeChanges: treeChanges);
+        }
+      } finally {
+        insertState.close();
+      }
+    } finally {
+      insertNode.close();
+    }
+    return {for (final entry in written.entries) entry.key: entry.value.id};
+  });
 
   TavernMessage message(String chatId, String nodeId) => _message(_nodeRow(chatId, nodeId));
 
@@ -1299,17 +1458,20 @@ ORDER BY n.seq
   /// before a cursor on that path. The result is always oldest first.
   List<TavernMessage> path(String chatId, {int limit = 60, String? beforeNodeId}) {
     if (limit < 0) throw ArgumentError.value(limit, 'limit', 'Must be non-negative.');
-    final row = _chatRow(chatId);
+    final row = _chatRow(chatId, columns: 'c.current_leaf_id');
     final currentLeaf = row['current_leaf_id'] as String?;
     var lastId = currentLeaf;
     if (beforeNodeId != null) {
-      final before = _nodeRow(chatId, beforeNodeId);
+      final before = _nodeRow(chatId, beforeNodeId, columns: 'n.parent_id');
       if (currentLeaf == null || !_isAncestor(chatId, beforeNodeId, currentLeaf)) {
         throw StateError('The page cursor is not on the current path.');
       }
       lastId = before['parent_id'] as String?;
     }
-    return [for (final row in _ancestorRows(chatId, lastId, limit: limit)) _message(row)];
+    return [
+      for (final row in _ancestorRows(chatId, lastId, limit: limit, columns: '$_messageColumns, $_siblingColumns'))
+        _message(row),
+    ];
   }
 
   /// One recursive statement returns only grouped counters and path shape.
@@ -1377,7 +1539,9 @@ ORDER BY n.seq
   /// checkpoints which do not advance tree_revision. Cache only store data.
   Object displayVersion(String chatId) {
     _ensureOpen();
-    return _displayVersions.putIfAbsent(chatId, Object.new);
+    // A committed token must not hide writes made earlier in this transaction.
+    // Temporary identities also prevent rollback views entering later caches.
+    return _transactionDepth == 0 ? _displayVersions.putIfAbsent(chatId, Object.new) : Object();
   }
 
   /// Only fields used by display and its macro/state context. In particular,
@@ -1391,6 +1555,20 @@ ORDER BY n.seq
     );
     if (rows.isEmpty) throw StateError('Node does not belong to chat: $nodeId');
     return _displayNode(rows.single);
+  }
+
+  /// Detached effective state for script variable/metadata readers. An object
+  /// portable override, including an empty one, replaces the physical state.
+  /// Does not construct a message, decode its source metadata or add a hash.
+  Map<String, Object?> scriptNodeState(String chatId, String nodeId) {
+    final row = _nodeRow(
+      chatId,
+      nodeId,
+      columns: '''CASE WHEN json_type(n.display_context, '\$.dshgo.tavernState') = 'object'
+        THEN json_extract(n.display_context, '\$.dshgo.tavernState') END AS state''',
+    );
+    final encoded = row['state'];
+    return encoded == null ? nodeState(chatId, nodeId) : _map(encoded);
   }
 
   /// Walk only the positions from the current leaf back to the target depth.
@@ -1469,25 +1647,95 @@ ORDER BY n.seq
   /// branches and stored extra/original fields. There is no 60-message default.
   /// A non-null leaf uses two SELECTs: the chat check and the recursive query.
   List<StoredNode> historyTo(String chatId, String? leafId) {
-    _chatRow(chatId);
+    chatCharacterId(chatId);
     return [for (final row in _ancestorRows(chatId, leafId)) _storedNode(row)];
   }
 
+  /// Read-only bridge message projection. It preserves every script-visible
+  /// extra/state/swipe field, without inspection or duplicate imported bodies.
+  /// Write plans and exporters must still read full [node]/[children] rows.
+  List<StoredNode> scriptHistoryTo(String chatId, String? leafId) {
+    chatCharacterId(chatId);
+    return [
+      for (final row in _ancestorRows(chatId, leafId, columns: '$_scriptNodeColumns, $_siblingColumns'))
+        _scriptNode(row),
+    ];
+  }
+
+  /// Visible swipe family with the same read projection as [scriptHistoryTo].
+  List<StoredNode> scriptChildren(String chatId, String? parentId) {
+    chatCharacterId(chatId);
+    if (parentId != null &&
+        _db.select('SELECT 1 FROM nodes WHERE chat_id = ? AND id = ? AND deleted_by IS NULL', [
+          chatId,
+          parentId,
+        ]).isEmpty) {
+      throw StateError('Node does not belong to chat: $parentId');
+    }
+    return [
+      for (final row in _db.select(
+        'SELECT $_scriptNodeColumns, $_siblingColumns FROM nodes n '
+        'WHERE n.chat_id = ? AND n.parent_id IS ? AND n.deleted_by IS NULL ORDER BY n.seq',
+        [chatId, parentId],
+      ))
+        _scriptNode(row),
+    ];
+  }
+
+  /// Preload small visible swipe families within one captured projection batch.
+  /// Absent entries use [scriptChildren], including its fresh parent checks.
+  Map<String?, List<StoredNode>> preloadScriptChildren(String chatId, Iterable<StoredNode> path) {
+    const maxRows = 128;
+    final parents = <String?>{};
+    var count = 0;
+    for (final node in path) {
+      final message = node.message;
+      if (message.siblingCount <= 1 || !parents.add(message.parentId)) continue;
+      count += message.siblingCount;
+      if (count > maxRows) return const {};
+    }
+    if (parents.length < 2) return const {};
+    final values = List.filled(parents.length, '(?)').join(',');
+    final rows = _db.select(
+      '''WITH wanted(parent) AS (VALUES $values)
+      SELECT char(1) || wanted.parent AS family, $_scriptNodeColumns, $_siblingColumns
+      FROM wanted CROSS JOIN nodes n
+      WHERE n.chat_id = ? AND n.parent_id IS wanted.parent AND n.deleted_by IS NULL
+        AND (wanted.parent IS NULL OR EXISTS (
+          SELECT 1 FROM nodes p WHERE p.id = wanted.parent AND p.chat_id = n.chat_id AND p.deleted_by IS NULL
+        ))
+      ORDER BY n.seq LIMIT ${maxRows + 1}''',
+      [...parents, chatId],
+    );
+    if (rows.length > maxRows) return const {};
+    final families = <String?, List<StoredNode>>{};
+    for (final row in rows) {
+      (families[_unguardText(row['family'])] ??= []).add(_scriptNode(row));
+    }
+    return families;
+  }
+
   List<StoredHistoryLink> historyLinksTo(String chatId, String? leafId) {
-    _chatRow(chatId);
+    chatCharacterId(chatId);
     return [
       for (final row in _ancestorRows(
         chatId,
         leafId,
         columns: '''
       n.id, n.parent_id, n.selected_child_id, n.role, n.hidden,
+      n.seq, n.source_epoch, n.content_version,
+      char(1) || n.speaker_character_id AS speaker_character_id,
       char(1) || n.speaker AS speaker, json_type(n.original, '\$.is_system') = 'true' AS is_system''',
       ))
         StoredHistoryLink(
           nodeId: row['id'] as String,
           selectedChildId: row['selected_child_id'] as String?,
+          seq: row['seq'] as int,
+          sourceEpoch: row['source_epoch'] as int,
+          contentVersion: row['content_version'] as int,
           role: TavernRole.values.byName(row['role'] as String),
           speaker: _unguardText(row['speaker'])!,
+          speakerCharacterId: _unguardText(row['speaker_character_id']),
           hidden: row['hidden'] == 1,
           isSystem: row['role'] == 'system' || row['is_system'] == 1,
         ),
@@ -1496,9 +1744,18 @@ ORDER BY n.seq
 
   /// A bounded prompt-only page. Old inspection/usage and unknown import
   /// fields are not materialized merely to assemble another request.
-  List<StoredNode> promptHistoryTo(String chatId, String? leafId, {required int limit, bool includeSource = false}) {
+  List<StoredNode> promptHistoryTo(
+    String chatId,
+    String? leafId, {
+    required int limit,
+    bool includeSource = false,
+    bool includeRuntime = false,
+  }) {
     _ensureOpen();
-    final extra = includeSource
+    final extra = includeRuntime
+        ? "json_object('dshgo', json_object('chatJsonl', json_extract(n.extra, '\$.dshgo.chatJsonl'), "
+              "'group', json_extract(n.extra, '\$.dshgo.group')))"
+        : includeSource
         ? "json_object('dshgo', json_object('chatJsonl', json_extract(n.extra, '\$.dshgo.chatJsonl')))"
         : "'{}'";
     return [
@@ -1506,7 +1763,8 @@ ORDER BY n.seq
         chatId,
         leafId,
         limit: limit,
-        columns: '$_promptNodeColumns, $extra AS extra, $_siblingColumns',
+        columns:
+            '${includeRuntime ? _runtimePromptNodeColumns : _promptNodeColumns}, $extra AS extra, $_siblingColumns',
       ))
         _storedNode(row),
     ];
@@ -1516,7 +1774,7 @@ ORDER BY n.seq
   /// structure as [historyTo]. It does not decode message/state documents: bad
   /// unrelated extra/original JSON cannot invalidate a membership-only read.
   List<String> ancestorIds(String chatId, String? leafId) {
-    _chatRow(chatId);
+    chatCharacterId(chatId);
     return [for (final row in _ancestorRows(chatId, leafId, identitiesOnly: true)) row['id'] as String];
   }
 
@@ -1553,16 +1811,20 @@ ORDER BY n.seq
     return reversed.reversed.toList();
   }
 
-  void selectSibling(String chatId, String nodeId, int index) {
-    transaction(() {
+  void selectSibling(String chatId, String nodeId, int index) => _selectSibling(chatId, nodeId, index);
+
+  String _selectSibling(String chatId, String nodeId, int index) {
+    return transaction(() {
       final row = _nodeRow(chatId, nodeId);
       final siblings = _db.select(
         'SELECT id FROM nodes WHERE chat_id = ? AND parent_id IS ? AND deleted_by IS NULL ORDER BY seq',
         [chatId, row['parent_id']],
       );
       RangeError.checkValidIndex(index, siblings, 'index');
-      _activate(chatId, siblings[index]['id'] as String);
+      final selected = siblings[index]['id'] as String;
+      _activate(chatId, selected);
       _touch(chatId, tree: true);
+      return selected;
     });
   }
 
@@ -1831,24 +2093,34 @@ ORDER BY n.seq
     });
   }
 
+  String? _replacementSibling(String chatId, String? parentId, int seq) {
+    final rows = _db.select(
+      '''SELECT COALESCE(
+        (SELECT id FROM nodes WHERE chat_id = ?1 AND parent_id IS ?2 AND seq > ?3 AND deleted_by IS NULL
+         ORDER BY seq LIMIT 1),
+        (SELECT id FROM nodes WHERE chat_id = ?1 AND parent_id IS ?2 AND seq < ?3 AND deleted_by IS NULL
+         ORDER BY seq DESC LIMIT 1)
+      ) AS id''',
+      [chatId, parentId, seq],
+    );
+    return rows.single['id'] as String?;
+  }
+
   /// Hides a subtree until undo or the next open, preserving every stored row
   /// and its state. User deletion uses this; failed-turn rollback uses the
   /// immediate [deleteFrom] below. The facade owns its runtime-state cleanup.
   String softDeleteFrom(String chatId, String nodeId) => transaction(() {
     final chat = _chatRow(chatId);
-    final target = _nodeRow(chatId, nodeId);
+    final target = _nodeRow(chatId, nodeId, columns: 'n.parent_id, n.seq');
     final parentId = target['parent_id'] as String?;
     final leafId = chat['current_leaf_id'] as String?;
     final changesCurrent = leafId != null && _isAncestor(chatId, nodeId, leafId);
     final selectedId = parentId == null
         ? chat['selected_root_id'] as String?
-        : _nodeRow(chatId, parentId)['selected_child_id'] as String?;
-    final siblings = _db.select(
-      'SELECT id FROM nodes WHERE chat_id = ? AND parent_id IS ? AND id != ? AND deleted_by IS NULL ORDER BY seq',
-      [chatId, parentId, nodeId],
-    );
-    final oldIndex = target['sibling_index'] as int;
-    final replacement = siblings.isEmpty ? null : siblings[min(oldIndex, siblings.length - 1)]['id'] as String;
+        : _nodeRow(chatId, parentId, columns: 'n.selected_child_id')['selected_child_id'] as String?;
+    final replacement = selectedId == nodeId || changesCurrent
+        ? _replacementSibling(chatId, parentId, target['seq'] as int)
+        : null;
     final token = _createId();
     _db.execute(
       '''INSERT INTO deleted_subtrees
@@ -1946,19 +2218,17 @@ ORDER BY n.seq
   void deleteFrom(String chatId, String nodeId) {
     transaction(() {
       final chat = _chatRow(chatId);
-      final target = _nodeRow(chatId, nodeId, includeDeleted: true);
+      final target = _nodeRow(chatId, nodeId, includeDeleted: true, columns: 'n.parent_id, n.seq');
       final parentId = target['parent_id'] as String?;
       final leafId = chat['current_leaf_id'] as String?;
       final changesCurrent = leafId != null && _isAncestor(chatId, nodeId, leafId);
       final selectedId = parentId == null
           ? chat['selected_root_id'] as String?
-          : _nodeRow(chatId, parentId, includeDeleted: true)['selected_child_id'] as String?;
-      final siblings = _db.select(
-        'SELECT id FROM nodes WHERE chat_id = ? AND parent_id IS ? AND id != ? AND deleted_by IS NULL ORDER BY seq',
-        [chatId, parentId, nodeId],
-      );
-      final oldIndex = target['sibling_index'] as int;
-      final replacement = siblings.isEmpty ? null : siblings[min(oldIndex, siblings.length - 1)]['id'] as String;
+          : _nodeRow(chatId, parentId, includeDeleted: true, columns: 'n.selected_child_id')['selected_child_id']
+                as String?;
+      final replacement = selectedId == nodeId || changesCurrent
+          ? _replacementSibling(chatId, parentId, target['seq'] as int)
+          : null;
       _db.execute(
         '''WITH RECURSIVE subtree(id) AS (
              SELECT id FROM nodes WHERE chat_id = ? AND id = ?
@@ -2223,27 +2493,33 @@ ORDER BY n.seq
     bool includeDeleted = false,
   }) {
     _ensureOpen();
-    if (_db.select(
-      'SELECT 1 FROM nodes WHERE chat_id = ? AND id = ? '
-      'AND (deleted_by IS NULL OR ? = 1)',
-      [chatId, nodeId, includeDeleted ? 1 : 0],
-    ).isEmpty) {
-      throw StateError('Node does not belong to chat: $nodeId');
-    }
     // Keep recursive rows stable so a corrupt cycle terminates in SQL before
     // the reconstruction below rejects it. A checkpoint still stops the walk.
-    final rows = _db.select(
-      '''WITH RECURSIVE states(id, parent_id, delta_json, full_json) AS (
-           SELECT n.id, n.parent_id, s.delta_json, s.full_json
-           FROM nodes n JOIN node_states s ON s.node_id = n.id WHERE n.chat_id = ? AND n.id = ?
-           UNION
-           SELECT n.id, n.parent_id, s.delta_json, s.full_json
-           FROM states p JOIN nodes n ON n.id = p.parent_id JOIN node_states s ON s.node_id = n.id
-           WHERE p.full_json IS NULL
-         ) SELECT char(1) || id AS id, char(1) || parent_id AS parent_id,
-             delta_json, full_json FROM states''',
-      [chatId, nodeId],
-    );
+    final ResultSet rows;
+    try {
+      rows = _db.select(
+        '''WITH RECURSIVE states(id, parent_id, delta_json, full_json) AS (
+             SELECT n.id, n.parent_id, s.delta_json, s.full_json
+             FROM nodes n JOIN node_states s ON s.node_id = n.id WHERE n.chat_id = ? AND n.id = ?
+               AND (n.deleted_by IS NULL OR ? = 1)
+             UNION
+             SELECT n.id, n.parent_id, s.delta_json, s.full_json
+             FROM states p JOIN nodes n ON n.id = p.parent_id JOIN node_states s ON s.node_id = n.id
+             WHERE p.full_json IS NULL
+           ) SELECT char(1) || id AS id, char(1) || parent_id AS parent_id,
+               delta_json, full_json FROM states''',
+        [chatId, nodeId, includeDeleted ? 1 : 0],
+      );
+    } on SqliteException {
+      // If the state schema itself is unreadable, preserve the unavailable
+      // node error that the original visibility check would have raised first.
+      _nodeRow(chatId, nodeId, includeDeleted: includeDeleted, columns: '1');
+      rethrow;
+    }
+    if (rows.isEmpty) {
+      // A visible node without a state row reconstructs to empty state.
+      _nodeRow(chatId, nodeId, includeDeleted: includeDeleted, columns: '1');
+    }
     // Keep the prefix in these internal keys: UTF-8 decoding must not merge a
     // leading-BOM identity with an otherwise identical unprefixed identity.
     final byId = <String, Row>{for (final row in rows) row['id'] as String: row};
@@ -2298,7 +2574,7 @@ ORDER BY n.seq
     if (limit < 0) throw ArgumentError.value(limit, 'limit', 'Must be non-negative.');
     if (query.trim().isEmpty || limit == 0) return [];
     final rows = _db.select(
-      '''SELECT $_nodeColumns, $_siblingColumns FROM nodes_fts JOIN nodes n ON n.seq = nodes_fts.rowid
+      '''SELECT $_messageColumns, $_siblingColumns FROM nodes_fts JOIN nodes n ON n.seq = nodes_fts.rowid
          WHERE nodes_fts MATCH ? AND n.stream_text IS NULL AND n.deleted_by IS NULL AND (? IS NULL OR n.chat_id = ?) ORDER BY rank LIMIT ?''',
       [query, chatId, chatId, limit],
     );
@@ -2308,11 +2584,11 @@ ORDER BY n.seq
   /// Literal substring search over visible, finalized messages of one chat.
   /// SQLite's ASCII case folding applies; FTS syntax stays in [search].
   List<TavernMessage> searchChat(String chatId, String query, {int limit = 50}) {
-    _chatRow(chatId);
+    chatCharacterId(chatId);
     if (limit < 0) throw ArgumentError.value(limit, 'limit', 'Must be non-negative.');
     if (query.trim().isEmpty || limit == 0) return [];
     final rows = _db.select(
-      '''SELECT $_nodeColumns, $_siblingColumns FROM (
+      '''SELECT $_messageColumns, $_siblingColumns FROM (
       SELECT * FROM nodes n
       WHERE n.chat_id = ? AND n.deleted_by IS NULL AND n.stream_text IS NULL
         AND (instr(lower(n.text), lower(?)) > 0 OR instr(lower(n.speaker), lower(?)) > 0)
@@ -2387,11 +2663,16 @@ ORDER BY n.seq
     _closed = true;
     _db.close();
     await _changes.close();
+    await _chatCommits.close();
     await _presetChanges.close();
   }
 
   void _activate(String chatId, String nodeId) {
-    final ancestors = _ancestorRows(chatId, nodeId);
+    final ancestors = _ancestorRows(
+      chatId,
+      nodeId,
+      columns: 'n.id, n.parent_id, char(1) || n.selected_child_id AS selected_child_id',
+    );
     // Validate only the path being selected. Stable UNION rows terminate even
     // for corrupt cycles; chat/visibility/parent checks reject stale remembered
     // edges instead of following them into an unrelated branch or chat.
@@ -2424,10 +2705,11 @@ ORDER BY n.seq
       leaf = next;
     }
     for (var index = 0; index + 1 < ancestors.length; index++) {
-      _db.execute('UPDATE nodes SET selected_child_id = ? WHERE id = ?', [
-        ancestors[index + 1]['id'],
-        ancestors[index]['id'],
-      ]);
+      final parent = ancestors[index];
+      final childId = ancestors[index + 1]['id'];
+      if (_unguardText(parent['selected_child_id']) != childId) {
+        _db.execute('UPDATE nodes SET selected_child_id = ? WHERE id = ?', [childId, parent['id']]);
+      }
     }
     _db.execute('UPDATE chats SET selected_root_id = ?, current_leaf_id = ? WHERE id = ?', [
       ancestors.first['id'],
@@ -2446,27 +2728,35 @@ ORDER BY n.seq
       )
       .isNotEmpty;
 
-  Row _chatRow(String chatId) {
+  Row _chatRow(String chatId, {String columns = _chatColumns}) {
     _ensureOpen();
-    final rows = _db.select('SELECT $_chatColumns FROM chats c WHERE c.id = ?', [chatId]);
+    final rows = _db.select('SELECT $columns FROM chats c WHERE c.id = ?', [chatId]);
     if (rows.isEmpty) throw StateError('Chat not found: $chatId');
     return rows.first;
   }
 
-  Row _nodeRow(String chatId, String nodeId, {bool includeDeleted = false}) {
+  Row _nodeRow(
+    String chatId,
+    String nodeId, {
+    bool includeDeleted = false,
+    String columns = '$_nodeColumns, $_siblingColumns',
+  }) {
     _ensureOpen();
     final rows = _db.select(
-      'SELECT $_nodeColumns, $_siblingColumns FROM nodes n WHERE n.chat_id = ? AND n.id = ? AND (n.deleted_by IS NULL OR ? = 1)',
+      'SELECT $columns FROM nodes n WHERE n.chat_id = ? AND n.id = ? AND (n.deleted_by IS NULL OR ? = 1)',
       [chatId, nodeId, includeDeleted ? 1 : 0],
     );
     if (rows.isEmpty) throw StateError('Node does not belong to chat: $nodeId');
     return rows.first;
   }
 
-  void _touch(String chatId, {bool tree = false}) {
+  void _touch(String chatId, {bool tree = false}) =>
+      _touchAt(chatId, _clock().millisecondsSinceEpoch, treeChanges: tree ? 1 : 0);
+
+  void _touchAt(String chatId, int milliseconds, {int treeChanges = 0}) {
     _db.execute('UPDATE chats SET updated_at = ?, tree_revision = tree_revision + ? WHERE id = ?', [
-      _clock().millisecondsSinceEpoch,
-      tree ? 1 : 0,
+      milliseconds,
+      treeChanges,
       chatId,
     ]);
     _changedChats.add(chatId);
@@ -2495,6 +2785,17 @@ ORDER BY n.seq
       },
     },
     original: {'is_system': row['display_system'] == 1},
+  );
+
+  static StoredNode _scriptNode(Row row) => StoredNode(
+    message: _message(row),
+    depth: row['depth'] as int,
+    selectedChildId: row['selected_child_id'] as String?,
+    extra: {
+      ..._map(row['script_extra']),
+      if (row['script_state'] != null) 'dshgo': {'tavernState': _map(row['script_state'])},
+    },
+    original: _map(row['original']),
   );
 
   static Map<String, Object?> _nodeExtra(Row row) {
@@ -2539,9 +2840,9 @@ ORDER BY n.seq
           'model': usage.model,
         });
 
-  // Every writer of extra uses the same already-owned map for both read
-  // projections. Streaming recovery only removes inspection, leaving display
-  // context unchanged while explicitly clearing reported_usage.
+  // Every writer of extra uses the same already-owned map for these read
+  // projections. Streaming recovery only removes inspection, leaving both
+  // state/source and script-visible extra unchanged while clearing reported_usage.
   static _NodeExtraProjection _encodeNodeExtra(Map<String, Object?> extra, String chatId, String nodeId) {
     final own = extra['dshgo'];
     final state = own is Map<String, Object?> ? own['tavernState'] : null;
@@ -2553,6 +2854,10 @@ ORDER BY n.seq
         'dshgo': {
           'tavernState': state is Map<String, Object?> ? state : null,
           'chatJsonl': source is Map<String, Object?> ? source : null,
+        },
+        'scriptExtra': {
+          for (final entry in extra.entries)
+            if (entry.key != 'dshgo') entry.key: entry.value,
         },
       }),
     );
@@ -2623,6 +2928,10 @@ ORDER BY n.seq
         '${hex.substring(16, 20)}-${hex.substring(20)}';
   }
 
+  static const _insertNodeSql = '''INSERT INTO nodes
+    (id, chat_id, parent_id, depth, role, speaker, text, reasoning, at, hidden, usage, reported_usage, display_context, extra, original, speaker_character_id)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)''';
+
   // Explicit projections read each potentially long body only once. JSON
   // containers and host-generated identities do not need a decoding guard.
   static const _nodeColumns = '''
@@ -2631,6 +2940,14 @@ ORDER BY n.seq
     char(1) || n.reasoning AS reasoning, n.at, n.hidden, n.usage, n.extra, n.original,
     char(1) || n.stream_text AS stream_text, char(1) || n.stream_reasoning AS stream_reasoning,
     n.deleted_by, n.reported_usage, char(1) || n.speaker_character_id AS speaker_character_id''';
+
+  // Public path reads keep the complete message, without StoredNode documents.
+  static const _messageColumns = '''
+    n.id, n.parent_id, n.role,
+    char(1) || n.speaker AS speaker, char(1) || n.text AS text,
+    char(1) || n.reasoning AS reasoning, n.at, n.hidden, n.usage,
+    char(1) || n.stream_text AS stream_text, char(1) || n.stream_reasoning AS stream_reasoning,
+    n.reported_usage, char(1) || n.speaker_character_id AS speaker_character_id''';
 
   static const _displayVisible =
       "(n.hidden = 0 AND n.role != 'system' AND "
@@ -2647,6 +2964,19 @@ ORDER BY n.seq
     CASE WHEN json_type(n.display_context, '\$.dshgo.chatJsonl') = 'object'
       THEN json_extract(n.display_context, '\$.dshgo.chatJsonl') END AS display_source''';
 
+  static const _scriptNodeColumns = '''
+    n.id, n.parent_id, n.selected_child_id, n.depth, n.role,
+    char(1) || n.speaker AS speaker, char(1) || n.text AS text,
+    NULL AS reasoning, n.at, n.hidden,
+    char(1) || n.stream_text AS stream_text, NULL AS stream_reasoning,
+    char(1) || n.speaker_character_id AS speaker_character_id, NULL AS usage, NULL AS reported_usage,
+    CASE WHEN json_type(n.display_context, '\$.scriptExtra') = 'object'
+      THEN json_extract(n.display_context, '\$.scriptExtra')
+      ELSE json_remove(n.extra, '\$.dshgo') END AS script_extra,
+    CASE WHEN json_type(n.display_context, '\$.dshgo.tavernState') = 'object'
+      THEN json_extract(n.display_context, '\$.dshgo.tavernState') END AS script_state,
+    json_remove(n.original, '\$.mes', '\$.swipes', '\$.extra') AS original''';
+
   static const _promptNodeColumns = '''
     n.seq, n.id, n.chat_id, n.parent_id, n.selected_child_id, n.depth, n.role,
     char(1) || n.speaker AS speaker, char(1) || n.text AS text,
@@ -2657,6 +2987,10 @@ ORDER BY n.seq
       'tool_call_id', json_extract(n.original, '\$.tool_call_id')) AS original,
     char(1) || n.stream_text AS stream_text, NULL AS stream_reasoning,
     n.deleted_by, NULL AS reported_usage, char(1) || n.speaker_character_id AS speaker_character_id''';
+
+  static final _runtimePromptNodeColumns = _promptNodeColumns
+      .replaceFirst('NULL AS reasoning', 'char(1) || n.reasoning AS reasoning')
+      .replaceFirst('NULL AS stream_reasoning', 'char(1) || n.stream_reasoning AS stream_reasoning');
 
   static const _chatColumns = '''
     c.id, c.character_id, char(1) || c.title AS title, c.created_at, c.updated_at,

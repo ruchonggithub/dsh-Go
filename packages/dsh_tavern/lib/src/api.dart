@@ -28,6 +28,7 @@ import 'lorebook_library.dart';
 import 'persona.dart';
 import 'preset_library.dart';
 import 'regex_library.dart';
+import 'script_library.dart';
 import 'scripts.dart';
 import 'state.dart';
 import 'tools.dart';
@@ -103,7 +104,7 @@ class TavernCharacter {
   /// `first_mes` first, then `alternate_greetings`.
   final List<String> greetings;
 
-  /// The card's own regex scripts and 酒馆助手 scripts (roleplay-compat.md §6.1).
+  /// The card's own regex scripts and 酒馆助手 scripts (docs/design/roleplay.md).
   final int regexCount;
   final int scriptCount;
   final bool hasLorebook;
@@ -488,7 +489,7 @@ class TavernModelConfig {
   final String model;
 
   /// DeepSeek's own API: ST's DeepSeek post-processing and `/beta` prefix
-  /// continuation (roleplay-compat.md §3.4). False: a plain OpenAI-compatible
+  /// continuation (docs/design/roleplay.md). False: a plain OpenAI-compatible
   /// endpoint.
   final bool deepseek;
   final bool thinking;
@@ -837,6 +838,10 @@ abstract interface class Tavern {
   /// Newest first; all characters when [characterId] is null.
   Stream<List<TavernChatSummary>> watchChats({String? characterId});
 
+  /// When the person sent their own messages, in [from, to), across every
+  /// chat; messages that came in with an imported chat are left out.
+  Future<List<DateTime>> sentTimes(DateTime from, DateTime to);
+
   /// A new chat whose first message is greeting [greeting] (0 = `first_mes`).
   Future<String> createChat(String characterId, {int greeting = 0});
 
@@ -1077,9 +1082,10 @@ abstract interface class Tavern {
 
   // Editing the tree -----------------------------------------------------------
 
-  /// Makes sibling [index] of [nodeId] current (and its subtree's remembered
-  /// path below it).
-  Future<void> selectSibling(String chatId, String nodeId, int index);
+  /// Makes [nodeId] current, following the remembered path below it. With an
+  /// explicit [index], selects that sibling of [nodeId] instead. Both forms
+  /// publish MESSAGE_SWIPED with the selected node's current sibling index.
+  Future<void> selectSibling(String chatId, String nodeId, [int? index]);
 
   /// Selects any visible node in this chat, cancelling and awaiting its active
   /// turn first. By default the path stops exactly at [nodeId]: its first
@@ -1147,8 +1153,15 @@ abstract interface class Tavern {
 
   /// Native ST JSON, with preserved project data under extensions.dshgo.
   Future<String> exportPreset(String presetId);
+
   Future<TavernPresetSelection> presetSelection({String? chatId});
   Future<void> setDefaultPreset(String? presetId);
+
+  /// Changes numeric fields of the default preset, seeding the ST default if
+  /// absent. Consecutive edits can share one copy-on-write save while the
+  /// batch is still queued. Once a batch has started, later edits save a
+  /// separate record so previously published library records stay intact.
+  Future<void> updateDefaultPresetNumbers(Map<String, num> fields);
 
   /// Clears the legacy inline chat preset. Null restores default inheritance;
   /// this differs from setSettings({'preset': null}), which selects ST defaults.
@@ -1158,6 +1171,37 @@ abstract interface class Tavern {
   /// Independently stored legacy inline settings remain a fallback; deletion
   /// of a generated legacy record does not erase that separate configuration.
   Future<void> deletePreset(String presetId);
+
+  // Managed helper scripts -------------------------------------------------
+
+  /// Ordered global tree, including disabled scripts/folders. Raw values are
+  /// detached and include current owner data/buttons, not stale import copies.
+  Future<List<TavernScriptLibraryEntry>> listGlobalScripts();
+  Stream<List<TavernScriptLibraryEntry>> watchGlobalScripts();
+
+  /// Saves a bare helper script/folder object or a complete tree array.
+  /// Preserves enabled flags and unknown fields; never executes JavaScript.
+  /// Missing/conflicting ids become new stable ids; existing owners survive.
+  Future<List<TavernScriptLibraryEntry>> importGlobalScripts(String text);
+  Future<TavernScriptLibraryEntry> setGlobalScriptEnabled(String id, bool enabled);
+
+  /// Exact permutation of one folder's children, or of roots when null.
+  Future<void> setGlobalScriptOrder(List<String> ids, {String? folderId});
+
+  /// Removes this item/subtree and its leaf scripts' global data/button rows.
+  Future<void> deleteGlobalScript(String id);
+
+  /// Complete current JSON: one object with id, otherwise a tree array.
+  Future<String> exportGlobalScripts({String? id});
+
+  /// Global + actual current preset (including RAM/legacy inline) + card.
+  /// A group without characterId does not implicitly choose a group member.
+  /// Returned owners must be passed intact to scripts.openContext.
+  Future<TavernChatScripts> chatScripts(String chatId, {String? characterId});
+
+  /// Initial value and catalog changes. Ordinary message commits do not
+  /// reload scripts; runtime data/buttons still use the context cache bridge.
+  Stream<TavernChatScripts> watchChatScripts(String chatId, {String? characterId});
 
   // Managed global regex scripts --------------------------------------------
 

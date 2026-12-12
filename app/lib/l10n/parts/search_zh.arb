@@ -69,6 +69,7 @@
   "searchKwBlur": "模糊,毛玻璃,玻璃",
   "searchKwAnimations": "动画,动效,减少动画",
   "searchKwFluidMotion": "灵动,弹性,回弹,光晕,丝滑",
+  "searchKwMotionDetails": "动效细节,渐进模糊,扫光,乱序,工具栏",
   "searchKwNotifyEnabled": "通知开关,关闭通知",
   "searchKwNotifyDone": "完成提醒,回复完成",
   "searchKwNotifyFailed": "出错提醒,失败",
@@ -78,6 +79,8 @@
   "searchKwNotifySystem": "声音,横幅,锁屏,系统通知",
   "searchKwPhoneConfirm": "别问我,免确认,每次都询问,始终免确认,确认",
   "searchKwPhoneAutoCollapse": "悬浮条,收起,悬浮球",
+  "searchKwPhoneEdgeGlow": "边缘光,光效,流光,特效,边框",
+  "searchKwPhoneSystemIsland": "灵动岛,超级岛,流体云,胶囊,实时活动,悬浮条",
   "searchKwPhoneReturn": "返回,完成后返回",
   "searchKwPhoneBackgroundGuide": "后台确认,返回 App",
   "searchKwAutoStart": "自动启动,开机启动,自启",
@@ -85,6 +88,9 @@
   "searchKwEngineReset": "重置,清空,恢复",
   "searchKwEngineUninstall": "卸载,删除运行环境,释放空间",
   "searchKwWorkspaceRecovery": "工作区,索引,救援,对话打不开,对话不见了,恢复对话",
+  "searchKwWorkspaceShare": "工作区共享,SAF,文件夹,MT管理器,目录共享,外部访问,workspace",
+  "searchKwRootMaintenance": "根目录,维护模式,rootfs,修库,libc,SAF,抢修,锁定启动",
+  "searchKwOpenDocumentsUi": "文件管理器,挂载,SAF,Material Files,MT管理器,查看目录",
   "searchKwAddProvider": "添加模型,新渠道,自定义模型,Base URL",
   "searchKwSubagentDepth": "递归深度,层数",
   "searchKwParallelCalls": "并行,同时调用",
@@ -125,4 +131,6 @@
   "searchKwQuickPanel": "左滑,快捷入口,手势,滑动,目录,自定义目录,快捷,常用入口",
   "searchKwEntertainment": "娱乐,娱乐内容,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享,关闭娱乐",
   "searchKwProductivity": "生产力,生产力模式,专注,工作,隐藏娱乐,关闭娱乐,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享"
+  "searchNeedsSlimShown": "已在精简模式里收起",
+  "searchKwSlimMode": "精简,简洁,收起,隐藏,功能太多,臃肿,伙伴,小屋,酒馆,桌宠,宠物,鲸屿,社区,论坛"
 }

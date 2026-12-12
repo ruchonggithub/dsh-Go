@@ -87,6 +87,31 @@ void main() {
     expect(engine.apply('x', placement: 1), 'x');
   });
 
+  test('a display pass returns only depth constraints of applicable display rules', () async {
+    final limits = {'minDepth': 2.5, 'maxDepth': 6};
+    final engine = RegexEngine(
+      globalScripts: [
+        _script(pattern: 'x', replacement: 'x', patch: limits),
+        _script(pattern: 'x', replacement: 'x', patch: limits),
+        _script(pattern: 'x', replacement: 'x', patch: {'disabled': true, 'maxDepth': 4}),
+        _script(
+          pattern: 'x',
+          replacement: 'x',
+          patch: {
+            'placement': [2],
+            'minDepth': 1,
+          },
+        ),
+        _script(pattern: 'x', replacement: 'x', patch: {'minDepth': -1}),
+      ],
+    );
+    for (final depth in <num?>[null, 0, 3, 6, 7]) {
+      final result = await engine.applyDisplay('x', placement: 1, worker: worker, depth: depth);
+      expect(result.depthLimits, [(min: 2.5, max: 6)]);
+      expect(result.replacements, depth == null || (depth >= 2.5 && depth <= 6) ? 3 : 1);
+    }
+  });
+
   test('expanded patterns are checked anew while each replacement macro runs once', () async {
     final context = MacroContext(localVariables: {'n': 0, 'key': 'x'});
     var patterns = 0;
@@ -109,6 +134,91 @@ void main() {
     expect((await engine.applyDisplay('x y', placement: 1, worker: worker, expand: expand)).text, '3-x y');
     expect(patterns, 3);
     expect(context.localVariables['n'], 3);
+  });
+
+  test('shared replacement plans keep per-worker limits and per-call macro effects', () async {
+    final small = RegexWorker(limits: const RegexLimits(maxCaptureBytes: 33));
+    addTearDown(small.close);
+    var patterns = 0;
+    var values = 0;
+    final engine = RegexEngine(
+      globalScripts: [
+        _script(
+          pattern: '{{find}}',
+          replacement: r'{{unused}}$1',
+          patch: {
+            'substituteRegex': 1,
+            'trimStrings': ['{{trim}}'],
+          },
+        ),
+        _script(pattern: '(x)', replacement: r'{{value}}-{{match}}-$1', patch: {'id': 'active'}),
+      ],
+    );
+    String expand(String text, {String? characterOverride, Object? Function(Object?)? postProcess}) {
+      if (text == '{{find}}') {
+        patterns++;
+        return '(absent)';
+      }
+      if (text.contains('{{unused}}') || text.contains('{{trim}}')) {
+        throw StateError('An unmatched rule must not expand trim or replacement macros.');
+      }
+      return text.replaceAll('{{value}}', 'v${++values}');
+    }
+
+    final rejected = await engine.applyDisplay('x', placement: 1, worker: small, expand: expand);
+    expect(rejected.text, 'x');
+    expect(rejected.replacements, 0);
+    expect(rejected.warnings.single.reason, 'capture-limit');
+    expect(rejected.warnings.single.ruleId, 'active');
+    final first = await engine.applyDisplay('x', placement: 1, worker: worker, expand: expand);
+    expect(first.text, 'v1-x-x');
+    expect(first.replacements, 1);
+    expect(first.warnings, isEmpty);
+    final second = await engine.applyDisplay('x', placement: 1, worker: worker, expand: expand);
+    expect(second.text, 'v2-x-x');
+    expect(second.warnings, isEmpty);
+    final rejectedAgain = await engine.applyDisplay('x', placement: 1, worker: small, expand: expand);
+    expect(rejectedAgain.text, 'x');
+    expect(rejectedAgain.warnings.single.reason, 'capture-limit');
+    expect(patterns, 4);
+    expect(values, 2);
+  });
+
+  test('named reference budgets reject before replacement effects and remain per worker', () async {
+    final small = RegexWorker(limits: const RegexLimits(maxCaptureBytes: 18));
+    addTearDown(small.close);
+    final missing = List<String>.generate(128, (index) => '\$<missing$index>').join();
+    final engine = RegexEngine(
+      globalScripts: [
+        _script(
+          pattern: '(?<letter>x)',
+          replacement:
+              '$missing{{value}}'
+              r'$<letter>$<letter>',
+        ),
+      ],
+    );
+    var values = 0;
+    String expand(String text, {String? characterOverride, Object? Function(Object?)? postProcess}) =>
+        text.replaceAll('{{value}}', 'v${++values}');
+
+    final rejected = await engine.applyDisplay('x', placement: 1, worker: small, expand: expand);
+    expect(rejected.text, 'x');
+    expect(rejected.replacements, 0);
+    expect(rejected.warnings.single.reason, 'capture-limit');
+    expect(values, 0);
+
+    final admitted = await engine.applyDisplay('x', placement: 1, worker: worker, expand: expand);
+    expect(admitted.text, 'v1xx');
+    expect(admitted.replacements, 1);
+    expect(admitted.warnings, isEmpty);
+    expect(values, 1);
+
+    final rejectedAgain = await engine.applyDisplay('x', placement: 1, worker: small, expand: expand);
+    expect(rejectedAgain.text, 'x');
+    expect(rejectedAgain.replacements, 0);
+    expect(rejectedAgain.warnings.single.reason, 'capture-limit');
+    expect(values, 1);
   });
 
   test('the 201st eligible display rule is skipped with its stable location', () async {
@@ -300,6 +410,33 @@ void main() {
     expect(result.text, 'Y');
     expect(result.warnings, isEmpty);
     expect(events, ['{{shrink}}']);
+  });
+
+  test('a literal template expands separately per match before the final byte limit', () async {
+    final small = RegexWorker(limits: const RegexLimits(maxOutputBytes: 3));
+    addTearDown(small.close);
+    final template = '${'x' * 95000}{{term}}';
+    final engine = RegexEngine(globalScripts: [_script(pattern: '/x/g', replacement: template)]);
+    var calls = 0;
+    String expand(String text, {String? characterOverride, Object? Function(Object?)? postProcess}) {
+      expect(text, template);
+      return '${++calls}';
+    }
+
+    final fits = await engine.applyDisplay('xxx', placement: 1, worker: small, expand: expand);
+    expect(fits.text, '123');
+    expect(fits.warnings, isEmpty);
+    expect(fits.replacements, 3);
+    final exceeds = await engine.applyDisplay(
+      'xxx',
+      placement: 1,
+      worker: small,
+      expand: (text, {characterOverride, postProcess}) => ++calls == 6 ? '界' : 'A',
+    );
+    expect(exceeds.text, 'xxx');
+    expect(exceeds.replacements, 3);
+    expect(exceeds.warnings.single.reason, 'output-limit');
+    expect(calls, 6);
   });
 
   test('timeout drops only its rule and the next rule resumes without macro replay', () async {

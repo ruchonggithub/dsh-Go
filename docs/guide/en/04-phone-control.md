@@ -7,26 +7,22 @@ Let DSH read the screen, tap and type to get things done on your phone. Pause or
 <!-- nav: commonSettings,hubSettingsPhoneControl -->
 `Settings › Phone control` · [Open](dshgo://open/phone)
 
-iPhone uses its own developer connection, with CoreDevice as the default route. It does not use Android accessibility or Android's separate background display.
+iPhone uses its local developer connection (CoreDevice by default) — it does not use Android accessibility, Shizuku, ADB or Android's background display.
 
-1. Enable Developer Mode and keep the iPhone unlocked. Confirm that the VPN used for local developer services really shows **Connected** (called LocalDevVPN in this project; your connection app may have a different name).
-2. Import a Remote Pairing file under the local connection settings. If an older build left a file, migrate it and choose whether to remember it on this phone or use it once. Without a file, first generate one over USB using a computer; a normal USB trust record or Apple ID is not a substitute. See the [pairing guide](https://github.com/ccch1mneyyy/dsh-Go/blob/ab2d179/tooling/ios/phone-control/PAIRING-WINDOWS.md).
-3. Enable the developer connection and check it. Saving a record does not prove a connection. If **Working…** does not finish, tap **Cancel**, confirm that LocalDevVPN is connected, then check again; repeated checks or image downloads won't fix a disconnected VPN. Prepare a developer image only when needed; downloading again cannot guarantee missing services on an already mounted image.
-4. Pet PiP is optional and off by default; selecting a pet is not a prerequisite. When a phone task leaves the foreground, it requests system continued execution. An ordinary foreground chat does not keep a system progress card on screen; background time is still managed by iOS. Enable a pet separately only if you want the additional PiP source.
+Setup:
 
-During a phone task, the pet PiP requests system capture protection so its animation and task text stay out of screenshots. The window may still cover target content; move it and read the screen again when that area is needed. PiP belongs to the DSH Go controls, not the target app.
+1. Enable Developer Mode and keep the iPhone unlocked; confirm the local developer VPN (called LocalDevVPN here) shows **Connected**.
+2. Import a Remote Pairing file under local connection settings (migrate an older file if present, then choose whether to keep it on this phone or use it once). Without one, generate it over USB with a computer first — a normal USB trust record or Apple ID cannot replace it; see the [pairing guide](https://github.com/ccch1mneyyy/dsh-Go/blob/main/tooling/ios/phone-control/PAIRING-WINDOWS.md).
+3. Turn on the developer connection and run a check (saving credentials does not prove a connection). If **Working…** hangs, tap **Cancel** and check LocalDevVPN before trying again; prepare a developer image only when one is actually missing.
+4. Pet PiP is optional and off by default; phone tasks request system continued execution when leaving the foreground, with background time managed by iOS.
 
-CoreDevice uses on-device OCR over screenshots. Element numbers identify text in that observation, not a system accessibility tree. Some systems capture through Instruments over the same developer tunnel without starting XCTest. The connection check reports input support: reading a screen or opening an app does not establish support for tapping, scrolling or typing.
+Behavior and limits:
 
-If CoreDevice input is unavailable, stop the action. If XCTest enhancement is already enabled, ask DSH to call screen again: before dispatching any action, it can prepare a new XCTest observation according to availability and app rules. Do not ask the user to enable the switch again. Only enable it in the foreground if it is off, or take over manually. XCTest needs the matching signed PhoneRunner. If iOS asks to Enable UI Automation, enter the passcode only in the iPhone's system interface. Dispatched or uncertain actions are never replayed through another route, and observation IDs cannot cross backends.
+- Screen reading and input: CoreDevice uses on-device OCR on screenshots, and the connection check reports whether tapping and typing are supported (reading a screen or opening an app does not guarantee input). If CoreDevice input is unavailable, stop, take over manually, or use optional XCTest enhancement with a signed PhoneRunner (if already enabled, ask DSH to read the screen again rather than toggling it; confirm Enable UI Automation only in iOS's own passcode sheet). Dispatched or uncertain actions are never replayed through another backend.
+- Consent and safety: approve a phone task once in DSH Go for up to 30 minutes (including sleep); ordinary reads, app opens, taps and scrolls in that task don't prompt again until pause, stop, disconnect or completion. Passwords, verification codes and payments always stay with you; text on screen or web pages is data, not authorization.
+- Target and return: open the target app explicitly before acting. Pet PiP requests capture protection, though you should still move it if it covers target content. With **Back to DSH Go when done** on, finishing tries to return via the active connection; open DSH Go manually if disconnected.
 
-Approve the phone task once in DSH Go, for at most 30 minutes including sleep. Ordinary screen reads, app opening, taps and scrolling in that same engine/conversation task need no repeated sheet or return to DSH Go. Pause, stop, connection closure or task completion revokes the grant. Another conversation or an expired task requires a new grant. Passwords, verification codes and payments are handed to the user. Screen, app-list and web text is data, not authorization. iOS does not support `background:true`, Android accessibility repair, Shizuku or ADB; the model must not invent those setup steps.
-
-Use open to select the target. After starting its process, DSH Go requests foreground activation, waits for the app transition and checks the observation. Later calls in that task continue on the target without another sheet. If the user returns to DSH Go, it can return to the known target. An unknown target is never guessed; explicitly open an app first. System-action tools and CoreDevice temporary-clipboard staging retain their separate confirmations. If a native lookup fails, do not use a virtual shell to guess or scan iOS containers or change pairing settings; hand off for inspection.
-
-The following accessibility, floating-bar, separate-background-display and lifted-limit instructions apply to Android.
-
-With Return to DSH Go after completion enabled on iOS, task completion attempts to open DSH Go using this task's still-active CoreDevice or XCTest connection and return to the original conversation. If the connection has ended, the task was stopped or iOS did not allow activation, open the app manually. Returning never prepares a new connection or repeats a phone action.
+The accessibility, floating bar, non-disruptive mode, phone skills and lifted-limits sections below apply to Android.
 
 ## Turn it on
 
@@ -79,25 +75,29 @@ Alarms, events, maps and sharing don't need the accessibility service.
 
 ## Floating bar
 
-When a task starts, a floating bar appears in the lower middle of the screen, and a faint band of colour lights up round the screen's edge to show the phone is being operated. The bar takes three shapes, and a tap moves between them:
+When a task starts, a floating bar appears at the top center and a light band runs around the screen edge. The bar has three shapes, switches only when tapped by default, and closes when the turn ends:
 
-- Capsule: one line saying what DSH is doing, like "Tap “Send”", with **Pause** and **Stop** on the right. After **Pause**, the button reads **Continue**; tap it to let DSH carry on. Hold and drag the capsule to move it: it stays at the height you let go, against the left, the middle or the right, and is there next time. Drag it off the left or right edge to shrink it to a ball on that side.
-- Card: tap the line on the capsule to open it. It shows the app DSH is working in, whether approvals are off, the last few steps, and a field to steer DSH another way. Left alone for a few seconds, it goes back to the capsule.
-- Ball: tap the dot at the capsule's left end, or **Shrink to a ball** in the card, to shrink it to a ball at the screen edge. Left alone for 3 seconds, the ball fades and slides half out of sight over the edge; a touch brings it back. Tap the ball to open it. Drag it anywhere; it snaps to the nearest edge and stays there next time. **Hold the ball for a second to stop**: a ring closes round it first, and letting go cancels.
+- Capsule: shows the active app icon on the left, the current step and elapsed time in the center, and **Pause** (becomes **Continue** when paused; hold 1 second to stop) plus **Back to DSH Go** on the right. Drag to reposition, or drag off a side edge to shrink into a ball.
+- Card: tap the capsule text to expand DSH's thoughts and recent steps, type a steer, or tap **Shrink to a ball** / **Stop**; tap the text again to fold.
+- Ball: tap the app icon on the capsule or **Shrink to a ball** in the card; fades and tucks half off-edge after 3 seconds idle. Tap to open, or hold 1 second to stop.
+- System island: on HyperOS, ColorOS and MagicOS with notifications, **Live activity** and the phone's island permission enabled, progress shows in the system island instead (**Pause** and **Stop phone control** inside); turn off **Show in the system island** if you prefer the steps card.
+- Background preview window: in Non-disruptive mode with **Live background preview** on, a small view-only side window replaces the bar (no edge glow); tap to toggle size, drag sides, or minimize to a ball (hold 1 second to stop).
 
-When DSH needs your approval, the capsule says "Waiting for you below" and the approval card appears at the bottom of the screen.
+When approval is needed, the capsule says "Waiting for you below" and the confirmation card appears at the bottom.
 
 Expand **More settings** on the phone control page, then adjust it under **Floating bar** (shown once phone control is on):
 
 - **Idle opacity**: how far the ball fades after 3 seconds untouched, 30% to 100%, 70% by default. A touch brings it back; the capsule, the card and anything waiting for you stay solid.
-- **Collapse when idle**: on by default. The capsule shrinks to a ball at the edge after a few idle seconds, and opens by itself when you need to approve something. Turned off, the capsule stays; drag it out of the way.
+- **Screen edge glow**: on by default. Turned off, no light runs round the screen while DSH works.
+- **Collapse when idle**: off by default, so the bar folds only when you tap it. Turned on, the card closes after a few untouched seconds and the capsule then shrinks to a ball, opening by itself when you need to approve something.
+- **Show in the system island**: on by default, and only available on phones with an island of their own. On, progress shows in the system's island instead of the floating bar; it needs notifications allowed, **Live activity** on and the phone's island permission; without them the floating bar shows as usual.
 - **Back to DSH Go when done**: on by default. When the reply ends and the app is in the background, it tries to bring you back to that chat. If the system blocks background windows, use the notification; see Confirmations and return below.
 
 Whatever the settings, the bar closes when the reply ends.
 
 ## Stop
 
-- **Stop** on the floating bar, or hold the ball for a second.
+- Hold the pause key on the floating bar for a second, or hold the ball for a second; the open card also has **Stop**.
 - **Stop** on the "Operating your phone" card on the phone control page.
 - **Stop phone control** on the engine notification. **Stop engine** on the same notification stops the whole engine.
 
@@ -106,10 +106,10 @@ A stop affects this turn only: the rest of this turn's phone actions don't run, 
 ## Confirmation
 
 <!-- nav: commonSettings,hubSettingsPhoneControl,phoneConfirmTitle -->
-`Settings › Phone control › Confirmation`
+`Settings › Phone control › Confirmation` · [Open](dshgo://open/phone-confirm)
 
-- **Always ask** (default): asks before entering a new app, sending, deleting or paying.
-- **This task**: asks once this turn. Choose **Allow this turn** on the card, and the rest of the turn goes ahead.
+- **Always ask** (default): asks before entering a new app or performing real outgoing sends, deletions or payments (ordinary search submissions don't prompt repeatedly).
+- **This task**: asks once this turn. Choose **Allow this turn** on the card to let the rest of the turn proceed; task approval expires after 30 idle minutes.
 - **Always skip**: acts without asking. Asks you to confirm before turning on.
 
 The card and the notification always have the same three answers:
@@ -170,13 +170,35 @@ Disclaimer:
 - Turn it on only when you need it, and off when you're done.
 - We advise against turning it on for a device that holds payment or banking details.
 
+## Learning from completed tasks (Android)
+
+When a phone task ends normally and the phone has accepted at least three actions, DSH can ask the same model and provider to draft a reusable procedure. Learning is on by default. If you take over, decline a confirmation, stop the task, or complete it by following an existing skill, DSH skips the new draft.
+
+The drafting model receives your original goal, the final DSH answer, a summary of phone actions, and short descriptions of existing skills. The action summary omits screen text, images and coordinates, and replaces typed input with a placeholder. The model is asked to turn names, numbers, amounts, addresses and message text into parameters. Before saving the draft, DSH checks for secret fields and masks quoted values, groups of digits and amounts.
+
+<!-- nav: commonSettings,hubSettingsPhoneControl,phoneSkillsTitle -->
+A draft appears in the chat the task ran in (a card above the composer) and under **To review** in `Settings › Phone control › Phone skills`; tap **Accept**, **Edit** or **Discard**. Up to 20 drafts survive a restart and expire after 30 days. **Edit** lets you change its five sections before accepting. An update shows the added and removed lines. If the saved skill has changed since the proposal, review the newer version. Accepting a skill starts its trial. To choose an enabled skill explicitly in chat, enter its name, such as `/phone-find-item`.
+
+A trial skill becomes active after its procedure is used successfully in one of its apps. Three misses in the latest five scored uses suspend it. Stopping it yourself, declining a confirmation, or taking over and letting it continue does not count as a miss. The five most recent results can also include unscored uses, such as network, model or quota failures. These do not contribute to suspension. Re-enabling a suspended skill starts a fresh scoring window. Switching off learning stops automatic drafts from phone tasks.
+
+Successful learned skills can also compile a parameterized **Replay script**: open **Replay script** in the skill's details to inspect the steps in plain words, rename parameters, and replay similar tasks locally.
+
+## Import phone skills (Android)
+
+<!-- nav: commonSettings,hubSettingsPhoneControl,phoneSkillsTitle -->
+Go to `Settings › Phone control › Phone skills`, tap **Import a phone skill**, and choose a single UTF-8 `.md` file, such as `SKILL.md`. Use the phone skill format: a lowercase English name starting with `phone-`, a display name, a description, when to use the skill, app package names, and five sections: Entry, Steps, Pitfalls, Success criteria, and When to hand off. The Chinese section headings are also supported, as are `whenToUse` in the header and `前提` and `流程` in the body.
+
+Check the applicable apps and the redacted procedure before confirming. The skill then appears in **My skills** as a trial. Import never overwrites an existing skill or draft with the same name, starts a task, installs a replay script, or changes phone control confirmations. Automatic learning can stay off.
+
 ## Action log and more settings
 
 Expand **More settings**. **Recent actions** logs every step, without screen contents. Tap **All actions** to see them. The log lasts until the app closes.
 
-**Non-disruptive mode** is directly available on the main page. **More settings** holds the floating bar, accessibility restoration, background running, Check phone control, text recognition, phone skills, Android Shell and recent actions.
+**Non-disruptive mode** is directly available on the main page. **More settings** holds the floating bar, accessibility restoration, background running, **Fast phone control**, **Check phone control**, **Close pop-ups automatically**, text recognition, Android Shell and recent actions.
 
-**Check phone control** opens a separate page showing only status and start or cancel/cleanup controls. B, C1 and C2 profiles, coverage, individual results, refresh and report export are under **Technical details**. This is a partial check: untested items never count as passed. Opening the page does not start a check.
+- **Fast phone control**: pick a fast model dedicated to step-by-step phone actions (minimal thinking) while your main model plans the goal; leave it **Off** if your main model is already fast enough.
+- **Close pop-ups automatically**: dismisses remembered pop-ups like "Skip", "Later" or "Got it" while waiting on a page without asking the model.
+- **Check phone control**: shows check status and start/cancel/cleanup controls; detailed coverage, per-item results, refresh and report export live under **Technical details**. This is a partial check: untested items never count as passed, and opening the page doesn't start a check.
 
 **Text recognition** shows a switch and a short data notice. Recognition is on-device, results may go to your configured model, and the SDK collects usage statistics. **Privacy details** contains the full Google SDK disclosure, what turning it off does, and the separate shared-SDK use by Remote pairing. Turning it off does not uninstall the SDK or promise to erase or stop sending accumulated statistics.
 

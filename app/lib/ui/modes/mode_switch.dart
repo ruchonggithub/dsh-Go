@@ -10,9 +10,12 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
-import '../../state/app_mode_state.dart';
 import '../../state/entertainment_state.dart';
+import '../../state/app_mode_state.dart';
+import '../../state/slim_mode_state.dart';
+import '../../state/ui_mode_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../companion/companion_page.dart';
@@ -25,7 +28,7 @@ import '../theme/theme.dart';
 
 /// The page of a mode other than 工作.
 Widget appModePage(AppMode mode) => switch (mode) {
-  AppMode.companion => const CompanionPage(),
+  AppMode.companion => const CompanionPage(sections: true),
   AppMode.tavern => const TavernHomePage(),
   AppMode.work => throw ArgumentError.value(mode, 'mode', '工作 is the home, not a page'),
 };
@@ -38,12 +41,17 @@ void openAppMode(BuildContext context, AppMode mode) {
   final navigator = Navigator.of(context);
   final closing = navigator.canPop();
   navigator.popUntil((route) => route.isFirst);
-  if (mode == AppMode.work) return;
+  if (mode == AppMode.work) {
+    feelAppMode(mode);
+    return;
+  }
   // The wave pictures the page under it as it starts: let the sheet and any page leave first.
   final settle = closing ? AppMotion.of(context, AppMotion.emphasized) : Duration.zero;
   unawaited(
     Future<void>.delayed(settle, () {
       if (!navigator.mounted) return;
+      // The swell under the wave's wind-up, the beat as it sets off.
+      feelAppMode(mode);
       unawaited(
         navigator.push(
           DistortionWaveRoute<void>(
@@ -57,6 +65,14 @@ void openAppMode(BuildContext context, AppMode mode) {
     }),
   );
 }
+
+/// 声音与触感 for arriving in [mode]: a swell over the switch's wind-up, then each mode its own
+/// beat — 工作 crisp, 伙伴小屋 a heartbeat, 酒馆 a mug set down on wood (lib/feel/feel_patterns.dart).
+void feelAppMode(AppMode mode) => switch (mode) {
+  AppMode.work => Feel.moment(Haptic.modeWork, Cue.modeWork),
+  AppMode.companion => Feel.moment(Haptic.modeCompanion, Cue.modeCompanion),
+  AppMode.tavern => Feel.moment(Haptic.modeTavern, Cue.modeTavern),
+};
 
 String appModeLabel(L10n l10n, AppMode mode) => switch (mode) {
   AppMode.work => l10n.modeWork,
@@ -88,10 +104,8 @@ class ModeSheet extends ConsumerWidget {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     final startup = ref.watch(appModeProvider.select((s) => s.startup));
-    // Entertainment off: 伙伴 and 酒馆 are not offered, and neither is a startup
-    // choice between them. 工作 stays, so the list is never empty.
-    final showEntertainment = ref.watch(entertainmentEnabledProvider);
-    final modes = showEntertainment ? AppMode.values : const [AppMode.work];
+    // 精简模式 leaves out the modes put away; a launch into one of them opens 工作.
+    final modes = ref.watch(slimModeProvider.select((s) => s.modes));
     String subtitle(AppMode mode) => switch (mode) {
       AppMode.work => l10n.modeWorkSubtitle,
       AppMode.companion => l10n.companionEntrySubtitle,
@@ -104,42 +118,73 @@ class ModeSheet extends ConsumerWidget {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           SheetTitleBar(l10n.modeSheetTitle),
-          SheetGroup(
-            margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-            children: [
-              for (final mode in modes)
-                Semantics(
-                  key: ValueKey('mode-row-${mode.name}'),
-                  selected: mode == current,
-                  inMutuallyExclusiveGroup: true,
-                  child: SettingsTile(
-                    icon: appModeIcon(mode),
-                    tinted: false,
-                    title: appModeLabel(l10n, mode),
-                    subtitle: subtitle(mode),
-                    onTap: () => mode == current ? Navigator.of(context).pop() : onOpen(mode),
-                    trailing: mode == current
-                        ? Icon(AppIcons.selected, size: 20, color: scheme.primary)
-                        : const SizedBox(width: 20),
+          // A short landscape window: the groups scroll under the title.
+          Flexible(
+            child: SingleChildScrollView(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  SheetGroup(
+                    margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                    children: [
+                      for (final mode in modes)
+                        Semantics(
+                          key: ValueKey('mode-row-${mode.name}'),
+                          selected: mode == current,
+                          inMutuallyExclusiveGroup: true,
+                          child: SettingsTile(
+                            icon: appModeIcon(mode),
+                            tinted: false,
+                            title: appModeLabel(l10n, mode),
+                            subtitle: subtitle(mode),
+                            onTap: () => mode == current ? Navigator.of(context).pop() : onOpen(mode),
+                            trailing: mode == current
+                                ? Icon(AppIcons.selected, size: 20, color: scheme.primary)
+                                : const SizedBox(width: 20),
+                          ),
+                        ),
+                    ],
                   ),
-                ),
-            ],
-          ),
-          if (showEntertainment)
-            SheetGroup(
-              margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-              children: [
-                SettingsSegmentTile<AppMode>(
-                  key: const ValueKey('mode-startup'),
-                  title: l10n.modeStartup,
-                  tinted: false,
-                  segments: [for (final mode in AppMode.values) PillSegment(mode, appModeShortLabel(l10n, mode))],
-                  selected: startup,
-                  onChanged: (mode) => unawaited(ref.read(appModeProvider.notifier).setStartup(mode)),
-                ),
-              ],
+                  // 网页界面 is how the home looks rather than a fourth mode: one row
+                  // under them, so the drawer needs no key of its own for it.
+                  SheetGroup(
+                    margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                    children: [
+                      SettingsTile(
+                        key: const ValueKey('mode-web'),
+                        icon: AppIcons.web,
+                        tinted: false,
+                        title: l10n.webSwitchToWeb,
+                        subtitle: l10n.hubInterfaceWebHint,
+                        onTap: () {
+                          Navigator.of(context).popUntil((route) => route.isFirst);
+                          unawaited(ref.read(uiModeProvider.notifier).set(UiMode.web));
+                        },
+                      ),
+                    ],
+                  ),
+                  SheetGroup(
+                    margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                    children: [
+                      SettingsSegmentTile<AppMode>(
+                        key: const ValueKey('mode-startup'),
+                        title: l10n.modeStartup,
+                        tinted: false,
+                        segments: [for (final mode in modes) PillSegment(mode, appModeShortLabel(l10n, mode))],
+                        selected: modes.contains(startup) ? startup : AppMode.work,
+                        // 工作 stands in for a mode put away: tapping it makes it the choice.
+                        onReselect: modes.contains(startup)
+                            ? null
+                            : (m) => unawaited(ref.read(appModeProvider.notifier).setStartup(m)),
+                        onChanged: (mode) => unawaited(ref.read(appModeProvider.notifier).setStartup(mode)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                ],
+              ),
             ),
-          const SizedBox(height: 4),
+          ),
         ],
       ),
     );
@@ -153,9 +198,7 @@ String appModeShortLabel(L10n l10n, AppMode mode) => switch (mode) {
   AppMode.tavern => l10n.tavernTitle,
 };
 
-/// The drawer's key to 模式, beside 网页模式.
-///
-/// Entertainment off: there is nothing to switch between, so the key goes.
+/// The drawer's key to 模式 (and from there to 网页界面).
 class ModeKey extends ConsumerWidget {
   const ModeKey({super.key, this.current = AppMode.work, this.size = 36, this.tier = GlassTier.pill});
 
@@ -208,10 +251,12 @@ class _ModeLaunchState extends ConsumerState<ModeLaunch> {
     // turned entertainment on and starts in 酒馆 would land in 工作 instead.
     final entertainment = ref.watch(entertainmentProvider);
     if (launched) return widget.child;
-    if (!mode.loaded || !entertainment.loaded) return const AppBackdrop(child: SizedBox.expand());
-    // Entertainment off: a startup stored as 伙伴 or 酒馆 no longer opens —
-    // those pages are not offered — so the launch lands in 工作 like anyone's.
-    if (mode.startup == AppMode.work || !entertainment.enabled) {
+    // 精简模式 too, so nothing put away shows for a frame.
+    final slim = ref.watch(slimModeProvider);
+    if (!mode.loaded || !slim.loaded) return const AppBackdrop(child: SizedBox.expand());
+    // A mode put away opens 工作 instead (the choice stays for when it is back).
+    final startup = slim.showsMode(mode.startup) ? mode.startup : AppMode.work;
+    if (startup == AppMode.work) {
       WidgetsBinding.instance.addPostFrameCallback((_) => ref.read(modeLaunchedProvider.notifier).mark());
       return widget.child;
     }
@@ -220,8 +265,8 @@ class _ModeLaunchState extends ConsumerState<ModeLaunch> {
       unawaited(
         Navigator.of(context).push(
           _InstantRoute<void>(
-            settings: RouteSettings(name: '$_modeRoutePrefix${mode.startup.name}'),
-            builder: (_) => appModePage(mode.startup),
+            settings: RouteSettings(name: '$_modeRoutePrefix${startup.name}'),
+            builder: (_) => appModePage(startup),
           ),
         ),
       );

@@ -6,11 +6,13 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../runtime/runtime_bridge.dart';
 import '../../runtime/runtime_state.dart';
+import '../../state/android_features.dart';
 import '../../state/engine_control.dart';
 import '../../state/safe_mode_state.dart';
 import '../common/status_chip.dart';
 import '../engine/diagnostics_export_card.dart';
 import '../engine/engine_status.dart';
+import '../engine/file_sharing_actions.dart';
 import '../remote/remote_screen.dart';
 import '../settings/background_guide_page.dart';
 import '../theme/theme.dart';
@@ -43,26 +45,38 @@ class FailureCardModel {
   final StatusTone tone;
 
   /// [held]: the engine won't start by itself until someone says so ([EngineControl.shouldAutoStart]).
-  static FailureCardModel of(RuntimeFailure f, {required bool lkgUseful, bool held = false}) {
+  static FailureCardModel of(
+    RuntimeFailure f, {
+    required bool lkgUseful,
+    bool held = false,
+    bool tawcRecoveryAvailable = false,
+    bool rootMaintenanceAvailable = false,
+  }) {
     if (f.safeMode && f.kind.isFatal) {
       return FailureCardModel(
         title: appL10n.phoneFailureSafeStartup,
         body: appL10n.phoneFailureSafeStartupHint,
         detail: f.summary,
         primary: FailureAction.retry,
-        secondary: const [FailureAction.startNormal, FailureAction.showLog],
+        secondary: [
+          FailureAction.startNormal,
+          if (rootMaintenanceAvailable) FailureAction.enterRootMaintenance,
+          FailureAction.showLog,
+        ],
       );
     }
     switch (f.kind) {
       case FailureKind.launchFailed:
         return FailureCardModel(
           title: appL10n.phoneFailureLaunch,
-          body: appL10n.phoneFailureLaunchHint,
+          body: tawcRecoveryAvailable ? appL10n.phoneFailureTawcHint : appL10n.phoneFailureLaunchHint,
           detail: f.causeUnknown ? null : f.summary,
-          primary: FailureAction.retry,
+          primary: tawcRecoveryAvailable ? FailureAction.retryWithTawcroot : FailureAction.retry,
           secondary: [
+            if (tawcRecoveryAvailable) FailureAction.retry,
             // HarmonyOS: a safe run that couldn't launch can still go back to the person's own configuration.
             if (f.safeMode && f.causeUnknown) FailureAction.startNormal,
+            if (rootMaintenanceAvailable) FailureAction.enterRootMaintenance,
             FailureAction.remote,
             FailureAction.showLog,
           ],
@@ -104,8 +118,19 @@ class FailureCardModel {
           detail: f.summary,
           primary: lkgUseful ? FailureAction.restoreLkg : FailureAction.enterSafe,
           secondary: lkgUseful
-              ? const [FailureAction.enterSafe, FailureAction.showLog, FailureAction.retry]
-              : const [FailureAction.retry, FailureAction.showLog],
+              ? [
+                  FailureAction.enterSafe,
+                  FailureAction.showLog,
+                  FailureAction.retry,
+                  if (rootMaintenanceAvailable && f.kind != FailureKind.crashedLate)
+                    FailureAction.enterRootMaintenance,
+                ]
+              : [
+                  FailureAction.retry,
+                  FailureAction.showLog,
+                  if (rootMaintenanceAvailable && f.kind != FailureKind.crashedLate)
+                    FailureAction.enterRootMaintenance,
+                ],
         );
     }
   }
@@ -134,7 +159,9 @@ class FailureCardModel {
 enum FailureAction {
   restoreLkg,
   enterSafe,
+  enterRootMaintenance,
   retry,
+  retryWithTawcroot,
   startNormal,
   background,
   remote,
@@ -143,7 +170,9 @@ enum FailureAction {
   String get label => switch (this) {
     FailureAction.restoreLkg => appL10n.phoneFailureRestore,
     FailureAction.enterSafe => appL10n.phoneFailureEnterSafe,
+    FailureAction.enterRootMaintenance => appL10n.fileSharingFailureAction,
     FailureAction.retry => appL10n.commonRetry,
+    FailureAction.retryWithTawcroot => appL10n.phoneFailureRetryWithTawcroot,
     FailureAction.startNormal => appL10n.phoneFailureStartNormal,
     FailureAction.background => appL10n.phoneEngineKeepAlive,
     FailureAction.remote => appL10n.commonRemoteHost,
@@ -174,7 +203,15 @@ class EngineFailureCard extends ConsumerWidget {
     final lkg = (failure.kind.isFatal || failure.causeUnknown) && !failure.safeMode
         ? ref.watch(lastKnownGoodProvider).value
         : null;
-    final model = FailureCardModel.of(failure, lkgUseful: lkg?.useful ?? false, held: held);
+    final rootMaintenanceAvailable =
+        ref.watch(androidSystemFeaturesProvider) && status.safShareAvailable && !status.rootMaintenanceEnabled;
+    final model = FailureCardModel.of(
+      failure,
+      lkgUseful: lkg?.useful ?? false,
+      held: held,
+      tawcRecoveryAvailable: status.tawcRecoveryAvailable,
+      rootMaintenanceAvailable: rootMaintenanceAvailable,
+    );
     final hazards = failure.safeMode && failure.kind.isFatal
         ? ref.watch(safePreflightProvider).value ?? const <SafeHazard>[]
         : const <SafeHazard>[];
@@ -187,8 +224,12 @@ class EngineFailureCard extends ConsumerWidget {
           unawaited(SafeModeActions.restoreLastKnownGood(context));
         case FailureAction.enterSafe:
           unawaited(SafeModeActions.enter(context));
+        case FailureAction.enterRootMaintenance:
+          unawaited(FileSharingActions.enableRootMaintenance(context));
         case FailureAction.retry:
           unawaited(SafeModeActions.retry(context));
+        case FailureAction.retryWithTawcroot:
+          unawaited(SafeModeActions.retryWithTawcroot(context));
         case FailureAction.startNormal:
           unawaited(SafeModeActions.startNormal(context));
         case FailureAction.showLog:

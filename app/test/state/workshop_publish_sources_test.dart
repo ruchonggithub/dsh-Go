@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' show Rect, Size;
 
@@ -10,13 +11,16 @@ import 'package:dsh_app/state/workshop_dependencies.dart';
 import 'package:dsh_app/state/workshop_preferences.dart';
 import 'package:dsh_app/state/workshop_publication.dart';
 import 'package:dsh_app/state/workshop_publish_sources.dart';
+import 'package:dsh_app/themes/theme_library.dart';
+import 'package:dsh_app/themes/theme_pack.dart';
 import 'package:dsh_app/workshop/workshop_models.dart';
 import 'package:dsh_app/workshop/workshop_preview.dart';
 import 'package:dsh_app/workshop/workshop_repository.dart';
+import 'package:flutter/services.dart' show MethodChannel;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../workshop/support.dart' show workshopPng;
+import '../workshop/support.dart' show workshopPng, workshopUnzip, workshopZip;
 import 'workshop_state_support.dart' show StateClient, StatePackages, stateSettled, stateSignal;
 
 const _source = WorkshopPublishSource(kind: 'pet', localId: 'user-cat', name: 'Cat');
@@ -60,7 +64,7 @@ class _Repository extends WorkshopRepository {
   }
   @override
   Future<WorkshopPreparedUpload> preparePet(PetLibrary library, String localId, File destination,
-    WorkshopPublication publication) async {
+    WorkshopPublication publication, {bool petIdleDownscale = false}) async {
     selected = localId;
     return _write(destination, publication);
   }
@@ -94,6 +98,68 @@ Future<WorkshopPublishSources> _ready(ProviderContainer container) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('installed theme and picked theme ZIP both prepare an attributed theme archive', () async {
+    final root = await Directory.systemTemp.createTemp('workshop-theme-source-test-');
+    final library = ThemeLibrary(() async => Directory('${root.path}/local'));
+    final repository = WorkshopRepository(
+      client: StateClient(),
+      packages: StatePackages(),
+      downloadDirectory: Directory('${root.path}/downloads'),
+      appVersion: '1.4.0',
+    );
+    final container = ProviderContainer(overrides: [
+      workshopRepositoryProvider.overrideWith((ref) async => repository),
+      workshopDirectoryProvider.overrideWithValue(() async => root),
+      petLibraryProvider.overrideWithValue(_Pets()),
+      companionFloatStoreProvider.overrideWithValue(() async => _Companion()),
+      themeLibraryProvider.overrideWithValue(library),
+    ]);
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(paths, (call) async {
+      expect(call.method, 'getTemporaryDirectory');
+      return root.path;
+    });
+    try {
+      final local = await library.saveCustom(ThemePack.parse({'schema': 1, 'id': 'mine', 'name': 'My local theme'}));
+      final sources = await container.read(workshopSourcesLoaderProvider)();
+      final installed = sources.values.singleWhere((source) => source.kind == 'theme');
+      expect(installed.localId, local.id);
+      expect(installed.fromFile, isFalse);
+
+      final zip = workshopZip(root, {
+        'folder/theme.json': utf8.encode(jsonEncode({'schema': 1, 'id': 'mine', 'name': 'My ZIP theme'})),
+      });
+      final picked = await container.read(workshopFileStagerProvider)(zip);
+      expect(picked.kind, 'theme');
+      expect(picked.localId, installed.localId);
+      expect(picked.fromFile, isTrue);
+      expect((await library.load(local.id)).name, 'My local theme');
+
+      final prepare = container.read(workshopPrepareDraftProvider);
+      final publication = _input().publication('theme');
+      for (final source in [installed, picked]) {
+        final draft = await prepare(source, publication);
+        try {
+          expect((draft.upload.metadata.kind, draft.upload.metadata.id), ('theme', 'cat'));
+          final files = workshopUnzip(draft.upload.file);
+          expect(files.keys, ['theme.json']);
+          final manifest = jsonDecode(utf8.decode(files['theme.json']!)) as Map<String, dynamic>;
+          expect(manifest['name'], source.name);
+          expect(manifest['author'], 'Author');
+        } finally {
+          await draft.dispose();
+        }
+      }
+    } finally {
+      messenger.setMockMethodCallHandler(paths, null);
+      container.dispose();
+      await root.delete(recursive: true);
+    }
+  });
+
   test('source loader lists local public attribution without a companion nickname', () async {
     final container = ProviderContainer(overrides: [
       petLibraryProvider.overrideWithValue(_Pets()),
@@ -134,6 +200,7 @@ void main() {
         return WorkshopPublishSources(values: [_source]);
       }),
     ]);
+    container.listen(workshopPublishSourcesProvider, (_, _) {});
     try {
       expect((await _ready(container)).values.single, same(_source));
       fail = true;
@@ -168,6 +235,7 @@ void main() {
       _loaderChoice.overrideWith(() => choice),
       workshopSourcesLoaderProvider.overrideWith((ref) => ref.watch(_loaderChoice)),
     ]);
+    container.listen(workshopPublishSourcesProvider, (_, _) {});
     await _ready(container);
     final pending = container.read(workshopPublishSourcesProvider.notifier).refresh();
     final settled = stateSettled(pending);
@@ -372,5 +440,71 @@ void main() {
     await draft.dispose();
     await draft.dispose();
     expect(calls, 2);
+  });
+
+  test('theme publish source prefills description, tags, bilingual title, and infers category from theme.json', () async {
+    final root = await Directory.systemTemp.createTemp('workshop-theme-prefill-');
+    final library = ThemeLibrary(() async => Directory('${root.path}/themes'));
+    const paths = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(paths, (call) async => root.path);
+    final container = ProviderContainer(overrides: [
+      petLibraryProvider.overrideWithValue(_Pets()),
+      companionFloatStoreProvider.overrideWithValue(() async => _Companion()),
+      themeLibraryProvider.overrideWithValue(library),
+    ]);
+    try {
+      final paperTheme = ThemePack.parse({
+        'schema': 1,
+        'id': 'cobalt-codex',
+        'name': 'Cobalt Codex',
+        'title': {'zh': '钴蓝手稿', 'en': 'Cobalt Codex'},
+        'description': '纸墨风阅读主题，带清晰的代码块与浅深双色。',
+        'tags': ['纸墨', '钴蓝', '极简'],
+        'author': 'Studio',
+        'license': 'MIT',
+        'source': 'https://example.com/cobalt',
+        'surfaces': {'preset': 'paper'},
+        'typography': {'readingFont': 'serif'},
+      });
+      await library.saveCustom(paperTheme);
+
+      final sources = await container.read(workshopSourcesLoaderProvider)();
+      final localSource = sources.values.singleWhere((s) => s.kind == 'theme');
+      final localInput = localSource.initialInput();
+      expect(localInput.id, 'cobalt-codex');
+      expect(localInput.titleZh, '钴蓝手稿');
+      expect(localInput.titleEn, 'Cobalt Codex');
+      expect(localInput.description, '纸墨风阅读主题，带清晰的代码块与浅深双色。');
+      expect(localInput.tags, ['纸墨', '钴蓝', '极简']);
+      expect(localInput.category, 'minimal');
+      expect(localSource.recommendedTags, containsAll(['纸墨', '衬线']));
+
+      // Picked theme ZIP also prefills all fields and infers retro category for mono terminal theme.
+      final retroZip = workshopZip(root, {
+        'theme.json': utf8.encode(jsonEncode({
+          'schema': 1,
+          'id': 'crt-terminal',
+          'name': 'CRT Terminal',
+          'title': {'zh': '复古终端', 'en': 'CRT Terminal'},
+          'description': '绿色荧光复古终端主题',
+          'tags': ['终端', '复古'],
+          'surfaces': {'preset': 'flat'},
+          'typography': {'uiFont': 'mono'},
+        })),
+      });
+      final zipSource = await container.read(workshopFileStagerProvider)(retroZip);
+      final zipInput = zipSource.initialInput();
+      expect(zipInput.titleZh, '复古终端');
+      expect(zipInput.titleEn, 'CRT Terminal');
+      expect(zipInput.description, '绿色荧光复古终端主题');
+      expect(zipInput.tags, ['终端', '复古']);
+      expect(zipInput.category, 'retro');
+      expect(zipSource.recommendedTags, contains('等宽'));
+    } finally {
+      messenger.setMockMethodCallHandler(paths, null);
+      container.dispose();
+      await root.delete(recursive: true);
+    }
   });
 }

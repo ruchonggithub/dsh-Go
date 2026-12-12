@@ -1,5 +1,4 @@
-// 玩法包 (STAGE3-APP-INTEGRATION §1, §3): the installed packs, one row per
-// pack with its versions behind it; import a .dshpack, and 全局启用 for the
+// 玩法包: the installed packs, one row per pack with its versions behind it; import a .dshpack, and 全局启用 for the
 // packs every chat uses. Installing never turns a pack on.
 
 import 'dart:async';
@@ -17,7 +16,7 @@ import '../features/feature_kit.dart' show QuietSpinner;
 import '../settings/settings_widgets.dart';
 import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
-import 'tavern_chat_files.dart' show tavernChatPickerProvider;
+import 'tavern_chat_files.dart' show pickTavernFiles;
 import 'tavern_pack_bindings_page.dart';
 import 'tavern_pack_page.dart';
 
@@ -36,7 +35,7 @@ class _TavernPacksPageState extends ConsumerState<TavernPacksPage> {
 
   Future<void> _import() async {
     final l10n = context.l10n;
-    final picked = await ref.read(tavernChatPickerProvider)();
+    final picked = await pickTavernFiles(context, ref);
     if (picked.isEmpty || !mounted) return;
     setState(() => _busy = true);
     TavernPackVersionRef? opened;
@@ -78,7 +77,6 @@ class _TavernPacksPageState extends ConsumerState<TavernPacksPage> {
     }
     return AppPage.list(
       title: l10n.tavernPacks,
-      subtitle: Text(l10n.tavernPacksSubtitle),
       actions: [
         GlassIconButton(
           key: const ValueKey('tavern-packs-import'),
@@ -89,13 +87,11 @@ class _TavernPacksPageState extends ConsumerState<TavernPacksPage> {
       ],
       children: [
         SettingsSection(
+          footer: Text(l10n.tavernPacksSubtitle),
           children: [
             SettingsTile(
               key: const ValueKey('tavern-packs-global'),
-              icon: AppIcons.allFeatures,
-              tinted: false,
               title: l10n.tavernPackScopeGlobal,
-              subtitle: l10n.tavernPackScopeGlobalSubtitle,
               onTap: () =>
                   Navigator.of(context)
                       .push(TavernPackBindingsPage.route((kind: TavernGameplayScope.global, targetId: null))),
@@ -127,8 +123,6 @@ class _TavernPacksPageState extends ConsumerState<TavernPacksPage> {
               for (final versions in byPack.values)
                 SettingsTile(
                   key: ValueKey('tavern-pack-${versions.last.ref.installedPackId}'),
-                  icon: AppIcons.zip,
-                  tinted: false,
                   title: tavernPackTitle(versions.last),
                   subtitle: versions.length == 1 ? null : l10n.tavernPackVersionCount(versions.length),
                   value: Text(

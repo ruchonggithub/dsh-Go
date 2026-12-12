@@ -3,16 +3,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../media/gallery.dart' show imageProviderBytes;
 import '../../../state/attachments.dart';
+import '../../common/pressable.dart';
 import '../../shell/page_frame.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
 import 'image_actions.dart';
 import 'image_gallery.dart';
 import 'plus_panel.dart';
-import 'stream_motion.dart';
 
 export 'plus_panel.dart' show AttachSource;
 
@@ -34,28 +35,37 @@ class AttachButton extends StatelessWidget {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
     final enabled = onPressed != null;
+    // The same key shape as the send key beside it.
+    final keyShape = DshThemeStyle.of(context).keyShape;
+    final fill = scheme.onSurface.withValues(alpha: 0.06);
     return Semantics(
       button: true,
       enabled: enabled,
       label: l10n.chatAddAttachment,
       child: Tooltip(
         message: l10n.chatAddAttachment,
-        child: InkResponse(
-          onTap: onPressed == null
-              ? null
-              : () {
-                  HapticFeedback.selectionClick();
-                  onPressed!();
-                },
-          radius: 20,
-          child: Container(
-            width: 36,
-            height: 36,
-            decoration: BoxDecoration(color: scheme.onSurface.withValues(alpha: 0.06), shape: BoxShape.circle),
-            child: Icon(
-              AppIcons.add,
-              size: 22,
-              color: enabled ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.38),
+        child: Pressable(
+          enabled: enabled,
+          behavior: HitTestBehavior.translucent,
+          child: InkResponse(
+            onTap: onPressed == null
+                ? null
+                : () {
+                    Feel.tick();
+                    onPressed!();
+                  },
+            radius: 20,
+            child: Container(
+              width: 36,
+              height: 36,
+              decoration: keyShape == null
+                  ? BoxDecoration(color: fill, shape: BoxShape.circle)
+                  : ShapeDecoration(color: fill, shape: keyShape),
+              child: Icon(
+                AppIcons.add,
+                size: 22,
+                color: enabled ? scheme.onSurface : scheme.onSurface.withValues(alpha: 0.38),
+              ),
             ),
           ),
         ),
@@ -262,8 +272,9 @@ class _Thumb extends StatelessWidget {
       image: true,
       button: onTap != null,
       label: l10n.chatImage,
-      child: StreamPress(
+      child: Pressable(
         enabled: onTap != null,
+        behavior: HitTestBehavior.translucent,
         child: GestureDetector(
           onTap: onTap,
           onLongPress: onLongPress,
@@ -314,7 +325,7 @@ class _SessionImage extends ConsumerWidget {
         size: box,
         aspect: aspect,
         heroTag: tag,
-        image: MemoryImage(value),
+        image: sessionThumbnail(value, ((box?.width ?? _singleMax) * MediaQuery.devicePixelRatioOf(context)).round()),
         onTap: open,
         onLongPress: () =>
             showImageActions(context, image: MemoryImage(value), load: () async => value, name: attachment.name),

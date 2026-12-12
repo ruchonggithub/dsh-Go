@@ -67,13 +67,39 @@ class PhoneTaskTraceTest {
 
     @Test fun onlyExactPublicActionWordsOnStructuralControlsCanAnchor() {
         for ((label, role, anchor) in listOf(
-            Triple("搜索", "按钮", PhoneTaskTrace.Anchor.SEARCH), Triple("Search", "标签", null),
+            Triple("搜索", "按钮", PhoneTaskTrace.Anchor.SEARCH), Triple("Search", "标签", PhoneTaskTrace.Anchor.SEARCH),
             Triple("搜索", "文本", null), Triple(" 搜索 ", "按钮", null), Triple("搜索张三", "按钮", null),
             Triple("发送", "输入框", null))) {
             val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
             accepted(trace, owner, target = target(label, role))
             assertEquals(anchor, trace.snapshot(owner)!!.steps.single().anchor)
         }
+    }
+
+    @Test fun aPendingLiteralDispatchRetainsTheActualTargetAndCannotRewriteItsFinishedReceipt() {
+        val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
+        val ticket = trace.beginAction(owner, PhoneAction.Tap("s91", 32), target("删除"))
+        trace.updateTarget(ticket, owner, target("发送"))
+        assertEquals(PhoneTaskTrace.Anchor.SEND, trace.snapshot(owner)!!.steps.single().anchor)
+        trace.finish(ticket, true, false, true)
+        trace.updateTarget(ticket, owner, target("取消"))
+        assertEquals(PhoneTaskTrace.Anchor.SEND, trace.snapshot(owner)!!.steps.single().anchor)
+        assertEquals(PhoneTaskTrace.Receipt.RETURNED_OK, trace.snapshot(owner)!!.steps.single().receipt)
+    }
+
+    @Test fun refreshingATargetKeepsTheOriginalOwnerAndExistingSecretProjection() {
+        val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
+        val ticket = trace.beginAction(owner, PhoneAction.Type("s91", 32, "private-value"), target("Search", "输入框"))
+        val newer = owner(lifecycle = 2); trace.start(newer)
+        trace.updateTarget(ticket, newer, target("发送"))
+        assertEquals(PhoneTaskTrace.Role.INPUT, trace.snapshot(owner)!!.steps.single().role)
+        assertTrue(trace.snapshot(newer)!!.steps.isEmpty())
+        trace.updateTarget(ticket, owner, target("验证码", "输入框"))
+        assertEquals(PhoneTaskTrace.Gap.SECRET_TARGET, trace.snapshot(owner)!!.gap)
+        assertFalse(trace.snapshot(owner).toString().contains("private-value"))
+        trace.finish(ticket, true, false, true)
+        trace.complete(owner, true)
+        assertFalse(trace.snapshot(owner)!!.canLearn)
     }
 
     @Test fun aLargeInputStillRetainsOnlyTheTypeActionAndParameter() {
@@ -142,26 +168,61 @@ class PhoneTaskTraceTest {
         }
     }
 
-    @Test fun secretTargetsAndUncalibratedVisualPointsMakeTheRouteIncomplete() {
-        for (secret in listOf(true, false)) {
-            val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
-            val ticket = if (secret) trace.beginAction(owner, PhoneAction.Type("s91", 32, "SECRET"),
-                target("验证码", "输入框")) else trace.beginAction(owner, PhoneAction.TapXY("s91", 100, 200), null)
-            assertNull(ticket); assertTrue(trace.snapshot(owner)!!.steps.isEmpty())
-            trace.complete(owner, true); assertFalse(trace.snapshot(owner)!!.canDraft)
-        }
+    @Test fun secretTargetsMakeTheTraceIneligible() {
+        val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
+        val ticket = trace.beginAction(owner, PhoneAction.Type("s91", 32, "SECRET"), target("验证码", "输入框"))
+        assertNull(ticket)
+        assertEquals(PhoneTaskTrace.Gap.SECRET_TARGET, trace.snapshot(owner)!!.gap)
+        trace.complete(owner, true)
+        assertFalse(trace.snapshot(owner)!!.canLearn)
+    }
+
+    @Test fun coordinateGestureAndRecoverableErrorsCanTeachButCannotBecomeAReplayRoute() {
+        val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
+        accepted(trace, owner)
+        val failed = trace.beginAction(owner, PhoneAction.Tap("s91", 32), target("Private"))
+        trace.finish(failed, false, false, false)
+        accepted(trace, owner, PhoneAction.TapXY("s91", 99001, 99002), target("发送"))
+        accepted(trace, owner)
+        trace.complete(owner, true)
+        val snapshot = trace.snapshot(owner)!!
+        assertTrue(snapshot.canLearn)
+        assertFalse(snapshot.canDraft)
+        val point = snapshot.steps[2]
+        assertEquals(PhoneTaskTrace.Action.TAP_XY, point.action)
+        assertNull(point.anchor)
+        assertFalse(point.toString().contains("9900"))
+        assertFalse(snapshot.copy(steps = snapshot.steps.dropLast(1)).canLearn)
+        assertFalse(snapshot.copy(userIntervened = true).canLearn)
     }
 
     @Test fun boundsNeverTurnTruncationIntoACompleteRoute() {
         val trace = PhoneTaskTrace(); val first = owner(); trace.start(first)
         repeat(61) { accepted(trace, first) }
         assertEquals(60, trace.snapshot(first)!!.steps.size)
-        assertEquals(PhoneTaskTrace.Gap.LIMIT, trace.snapshot(first)!!.gap)
-        trace.complete(first, true); assertFalse(trace.snapshot(first)!!.canDraft)
+        assertEquals(PhoneTaskTrace.Gap.ACTION_LIMIT, trace.snapshot(first)!!.gap)
+        trace.complete(first, true)
+        assertNull(trace.snapshot(first)!!.textDraftSkip)
+        assertFalse(trace.snapshot(first)!!.canDraft)
+        assertFalse(trace.snapshot(first)!!.canLearn)
         for (id in 2L..8L) { val o = owner(id); trace.start(o); repeat(60) { accepted(trace, o) } }
         assertTrue(trace.reservedBytes() <= PhoneTaskTrace.MAX_BYTES)
         val ninth = owner(9); trace.start(ninth)
         assertTrue(trace.reservedBytes() <= PhoneTaskTrace.MAX_BYTES)
+    }
+
+    @Test fun aClippedSummaryDoesNotMaskLaterPrivacyOrUncertainty() {
+        for (gap in listOf(PhoneTaskTrace.Gap.SECRET_TARGET, PhoneTaskTrace.Gap.UNCERTAIN_RESULT)) {
+            val trace = PhoneTaskTrace(); val owner = owner(); trace.start(owner)
+            repeat(PhoneTaskTrace.MAX_STEPS) { accepted(trace, owner) }
+            val unretained = trace.beginAction(owner, PhoneAction.Tap("s91", 32), target("搜索"))
+            assertNull(unretained)
+            if (gap == PhoneTaskTrace.Gap.SECRET_TARGET) {
+                trace.updateTarget(unretained, owner, target("验证码", "输入框"))
+            } else trace.markIncomplete(owner, gap)
+            trace.complete(owner, true)
+            assertEquals("gap:${gap.name}", trace.snapshot(owner)!!.textDraftSkip)
+        }
     }
 
     @Test fun overlongLabelsAreRejectedBeforeClassificationInsteadOfTruncatedIntoAnchors() {

@@ -45,6 +45,7 @@ class PetOverlayStatus {
     this.permission = PetOverlayPermission.denied,
     this.snoozed = false,
     this.showing = false,
+    this.interactive,
     this.sdk = 0,
     this.manufacturer = '',
     this.refused = false,
@@ -55,6 +56,7 @@ class PetOverlayStatus {
     this.phoneTaskActive = false,
     this.taskPaused = false,
     this.errorCode,
+    this.companionLineVisible = false,
     this.companionRendering = false,
     this.companionFallback = false,
     this.companionProblem,
@@ -69,6 +71,7 @@ class PetOverlayStatus {
     permission: PetOverlayPermission.fromName(m['permission']),
     snoozed: m['snoozed'] == true,
     showing: m['showing'] == true,
+    interactive: m['interactive'] is bool ? m['interactive']! as bool : null,
     sdk: (m['sdk'] as num?)?.toInt() ?? 0,
     manufacturer: m['manufacturer'] is String ? m['manufacturer']! as String : '',
     ios: m['platform'] == 'ios',
@@ -78,6 +81,7 @@ class PetOverlayStatus {
     phoneTaskActive: m['phoneTaskActive'] == true,
     taskPaused: m['paused'] == true || m['needsStopConfirmation'] == true,
     errorCode: m['errorCode'] is String ? m['errorCode']! as String : null,
+    companionLineVisible: m['companionLineVisible'] == true,
     companionRendering: m['companionRendering'] == true,
     companionFallback: m['companionFallback'] == true,
     companionProblem: m['companionProblem'] is String ? m['companionProblem'] as String : null,
@@ -98,6 +102,9 @@ class PetOverlayStatus {
   /// The pet is on screen right now.
   final bool showing;
 
+  /// Android: the screen is awake and unlocked; null on older native hosts.
+  final bool? interactive;
+
   /// Android API level (Android 13 = 33: sideloaded apps hit 「受限制的设置」).
   final int sdk;
 
@@ -107,6 +114,9 @@ class PetOverlayStatus {
   /// Not native: set by [PetOverlayController] when a trip to system
   /// settings came back without the permission (the row says 「未授权」).
   final bool refused;
+
+  /// The native companion bubble is still attached to its current line.
+  final bool companionLineVisible;
   final bool companionRendering;
   final bool companionFallback;
   final String? companionProblem;
@@ -138,6 +148,7 @@ class PetOverlayStatus {
     permission: permission,
     snoozed: snoozed,
     showing: showing,
+    interactive: interactive,
     sdk: sdk,
     manufacturer: manufacturer,
     refused: refused ?? this.refused,
@@ -148,6 +159,7 @@ class PetOverlayStatus {
     phoneTaskActive: phoneTaskActive,
     taskPaused: taskPaused,
     errorCode: errorCode,
+    companionLineVisible: companionLineVisible,
     companionRendering: companionRendering,
     companionFallback: companionFallback,
     companionProblem: companionProblem,
@@ -165,6 +177,7 @@ class PetOverlayStatus {
       other.permission == permission &&
       other.snoozed == snoozed &&
       other.showing == showing &&
+      other.interactive == interactive &&
       other.sdk == sdk &&
       other.manufacturer == manufacturer &&
       other.refused == refused &&
@@ -175,18 +188,20 @@ class PetOverlayStatus {
       other.phoneTaskActive == phoneTaskActive &&
       other.taskPaused == taskPaused &&
       other.errorCode == errorCode &&
+      other.companionLineVisible == companionLineVisible &&
       other.companionRendering == companionRendering &&
       other.companionFallback == companionFallback &&
       other.companionProblem == companionProblem;
 
   @override
-  int get hashCode => Object.hash(
+  int get hashCode => Object.hashAll([
     native,
     enabled,
     alwaysShow,
     permission,
     snoozed,
     showing,
+    interactive,
     sdk,
     manufacturer,
     refused,
@@ -197,10 +212,11 @@ class PetOverlayStatus {
     phoneTaskActive,
     taskPaused,
     errorCode,
+    companionLineVisible,
     companionRendering,
     companionFallback,
     companionProblem,
-  );
+  ]);
 
   @override
   String toString() =>
@@ -217,11 +233,70 @@ class PetOverlayChannel {
   final _settings = StreamController<void>.broadcast();
   bool _listening = false;
   Future<Object?> Function(MethodCall)? _actions;
+  Future<Object?> Function(MethodCall)? _companionActions;
   Future<String?> Function(String text)? voiceFallback;
 
   void setActionHandler(Future<Object?> Function(MethodCall)? handler) {
     _actions = handler;
     _listen();
+  }
+
+  void setCompanionActionHandler(Future<Object?> Function(MethodCall)? handler) {
+    _companionActions = handler;
+    _listen();
+  }
+
+  Future<void> companionMode({required bool enabled, required String name}) async {
+    try {
+      await channel.invokeMethod<void>('companionMode', {'enabled': enabled, 'name': name});
+    } on MissingPluginException {
+      /* No Android overlay. */
+    } on PlatformException {
+      /* Actual status still reports the failed overlay. */
+    }
+  }
+
+  Future<bool> presentCompanion({
+    required String id,
+    required String text,
+    String emotion = 'neutral',
+    bool speaking = false,
+    int? noticeEpoch,
+  }) async {
+    try {
+      return await channel.invokeMethod<bool>('companionLine', {
+            'id': id,
+            'text': text,
+            'emotion': emotion,
+            'speaking': speaking,
+            'noticeEpoch': ?noticeEpoch,
+          }) ??
+          false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
+
+  Future<void> companionSpeech({required String id, required int chars, required bool speaking}) async {
+    try {
+      await channel.invokeMethod<void>('companionSpeech', {'id': id, 'chars': chars, 'speaking': speaking});
+    } on MissingPluginException {
+      /* No displayed body. */
+    } on PlatformException {
+      /* A late voice event owns no replacement window. */
+    }
+  }
+
+  Future<void> clearCompanion() async {
+    try {
+      await channel.invokeMethod<void>('clearCompanion');
+    } on MissingPluginException {
+      /* No displayed companion body. */
+    } on PlatformException {
+      /* The next actual window evaluation rechecks it. */
+    }
   }
 
   /// Sends [state] to the overlay; nothing happens without the native side.
@@ -312,6 +387,15 @@ class PetOverlayChannel {
     _listening = true;
     channel.setMethodCallHandler((call) async {
       switch (call.method) {
+        case 'companionAskTarget':
+          final target = await _companionActions?.call(call);
+          if (target is! Map) return target;
+          // Reuse the actual existing local speech capability check only.
+          // No ordinary Host ask/submit is called for companion text.
+          final legacy = await _actions?.call(const MethodCall('askTarget', {'fresh': false}));
+          return {...target, 'voice': legacy is Map ? legacy['voice'] : 'off'};
+        case 'companionAsk':
+          return _companionActions?.call(call);
         case 'status':
           final args = call.arguments;
           if (args is Map) _statusEvents.add(PetOverlayStatus.fromMap(args));
@@ -351,12 +435,6 @@ class PetOverlayChannel {
 }
 
 final petOverlayChannelProvider = Provider<PetOverlayChannel>((ref) => PetOverlayChannel());
-
-/// 「宠物设置」 from the floating pet's menu. Whoever owns navigation listens
-/// and opens `PetSettingsPage`.
-final petOverlaySettingsRequestsProvider = StreamProvider<void>(
-  (ref) => ref.watch(petOverlayChannelProvider).settingsRequests,
-);
 
 /// The overlay's status and its switches, for the settings group and the
 /// restricted-settings guide.

@@ -95,7 +95,19 @@ def source_files(root, ignored=IGNORED):
 
 
 def flutter_inputs(root):
-    selected = {path: value for path, value in source_files(root).items() if path == 'app/pubspec.yaml'}
+    # app/pubspec.yaml is the one protected input outside the trees below: read
+    # that record directly (source_files()'s fields) instead of hashing the whole
+    # repository to find it. A symlinked app/ is not descended, as in the walk;
+    # a symlinked pubspec is still recorded and refused by `links` below.
+    pubspec = root / 'app/pubspec.yaml'
+    selected = {}
+    if not (root / 'app').is_symlink() and (pubspec.is_symlink() or pubspec.is_file()):
+        if pubspec.is_symlink():
+            selected['app/pubspec.yaml'] = {'type': 'symlink', 'target': os.readlink(pubspec)}
+        else:
+            stat = pubspec.stat()
+            selected['app/pubspec.yaml'] = {'type': 'file', 'bytes': stat.st_size,
+                                            'mode': stat.st_mode & 0o777, 'sha256': sha(pubspec)}
     for directory in ('app/lib', 'app/test', 'packages'):
         path = root / directory
         if path.is_symlink():
@@ -570,7 +582,7 @@ def main():
         return {'nodeApiHeaderSha256': sha(header)}
     g.internal('native-tools', native_tools, needs=('tools',))
     # Finite image host components. Real attachment integration is a separate gate.
-    g.run('image-container-facts', lambda: g.py(rt + 'image-host-components.py', '--source', s, '--out', o / 'image-container-facts', '--suite', 'container', '--cc', p('cc')), needs=('tools',), timeout=120, tests=[rt + 'image-host-components.py', rt + 'image-container-facts.c'], scope='Original 28 bounded container assertions; no pixel decode or device')
+    g.run('image-container-facts', lambda: g.py(rt + 'image-host-components.py', '--source', s, '--out', o / 'image-container-facts', '--suite', 'container', '--cc', p('cc')), needs=('tools',), timeout=120, tests=[rt + 'image-host-components.py', rt + 'image-container-facts.c'], scope='Bounded container assertions, including leading Exif before JFIF; no pixel decode or device')
     g.run('image-encoding-ladder', lambda: g.py(rt + 'image-host-components.py', '--source', s, '--out', o / 'image-encoding-ladder', '--suite', 'ladder', '--cc', p('cc')), needs=('tools',), timeout=120, tests=[rt + 'image-host-components.py', rt + 'image-encoding-ladder.c'], scope='Original 13 finite encoding-ladder cases with fake packer; no real codec')
     g.run('image-ndk-fake-sdk', lambda: g.py(rt + 'image-host-components.py', '--source', s, '--out', o / 'image-ndk-fake-sdk', '--suite', 'ndk', '--cc', p('cc')), needs=('tools',), timeout=300, tests=[rt + 'image-host-components.py', rt + 'image-ndk-contract.c', rt + 'image-ndk-sdk-fake.c', rt + 'image-ndk-inputs.c'], scope='Real codec_ndk source with original SDK headers and explicit fake SDK; two compile policies, 32 case executions, no real SDK ownership claim')
     for image_mode in ('plain', 'jitless'):
@@ -1216,6 +1228,7 @@ def main():
     for mode in ['plain', 'jitless']:
         g.node_tests('plugin-store-recovery-' + mode, [rt + 'plugin-store.test.mjs', rt + 'plugin-linkless-recovery.test.mjs'], mode=mode, needs=('prepared-inputs',))
     g.node_tests('provider-body-timeout', [rt + 'provider-body-timeout.test.mjs'], needs=('android-targets',))
+    g.node_tests('inspector-compat', [rt + 'inspector-compat.test.mjs'], needs=('android-targets',), timeout=30)
     for mode in ['plain', 'jitless']:
         g.node_tests('piai-text-preabort-' + mode, [rt + 'piai-text-preabort.test.mjs'],
                      mode=mode, imports=(rt + 'piai-empty-models-network.mjs',),

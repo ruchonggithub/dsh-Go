@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io' show Platform;
 
 import 'package:dsh_app/performance/performance_state.dart';
@@ -94,24 +95,27 @@ void main() {
     return at;
   }
 
+  /// [frames], each arriving [gap] later as on a device: the release is timed from
+  /// the last frame's own time stamp.
+  Future<Duration> play(WidgetTester tester, int count, Duration gap, {Duration from = Duration.zero}) async {
+    var at = from;
+    for (var i = 0; i < count; i++) {
+      await tester.pump(gap);
+      at += gap;
+      RefreshRateService.instance.frameForTest(at);
+    }
+    return at;
+  }
+
   const cadence = Duration(milliseconds: 8);
   const blink = Duration(milliseconds: 500);
 
   group('on Android', () {
     setUp(() => RefreshRateService.operatingSystem = 'android');
 
-    testWidgets('any frame is activity, and its traffic is one edge each way', (tester) async {
-      final calls = record();
-      final service = RefreshRateService.instance;
-      service.start();
-      frames(1, blink);
-      await tester.pump();
-      expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
-      await tester.pump(RefreshRateService.idleAfter);
-      expect(calls, ['setRefreshRateMode auto', 'setFrameActive true', 'setFrameActive false']);
-    });
+    const petIdle = Duration(milliseconds: 50); // 20 fps idle/sleeping pet
 
-    testWidgets('a blinking cursor still holds it up, as it always did', (tester) async {
+    testWidgets('a blinking cursor and a 20 fps idle pet never pin 120 Hz', (tester) async {
       final calls = record();
       RefreshRateService.instance.start();
       var at = Duration.zero;
@@ -119,18 +123,87 @@ void main() {
         at = frames(1, blink, from: at);
         await tester.pump(blink);
       }
+      for (var i = 0; i < 40; i++) {
+        at = frames(1, petIdle, from: at);
+        await tester.pump(petIdle);
+      }
+      expect(calls, ['setRefreshRateMode auto']);
+    });
+
+    testWidgets('motion cadence activates within a few frames and releases even while a cursor blinks or pet idles', (
+      tester,
+    ) async {
+      final calls = record();
+      RefreshRateService.instance.start();
+      var at = frames(1, blink);
+      at = frames(RefreshRateService.motionFrames - 1, cadence, from: at);
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode auto']);
+      at = frames(1, cadence, from: at);
+      await tester.pump();
       expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
+      // Ongoing 500 ms blinks and 20 fps pet ticks must not hold 120 Hz up.
+      for (var i = 0; i < 16; i++) {
+        await tester.pump(petIdle);
+        at = frames(1, petIdle, from: at);
+      }
+      expect(calls, ['setRefreshRateMode auto', 'setFrameActive true', 'setFrameActive false']);
+      // A 30 Hz panel (~34 ms) still counts as motion.
+      at = frames(RefreshRateService.motionFrames + 1, const Duration(milliseconds: 34), from: at + blink);
+      await tester.pump();
+      expect(calls.last, 'setFrameActive true');
       await tester.pump(RefreshRateService.idleAfter);
       expect(calls.last, 'setFrameActive false');
     });
 
-    testWidgets('long motion says active once, with no renewals', (tester) async {
+    testWidgets('24 Hz and 30 Hz LTPO non-touch animations boost within 2 motion gaps', (tester) async {
       final calls = record();
       RefreshRateService.instance.start();
-      frames(1000, cadence);
+      // 24 Hz (~42 ms) non-touch animation activates after motionFrames (= 2) gaps.
+      var at = frames(1, blink);
+      at = frames(1, const Duration(milliseconds: 42), from: at);
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode auto']);
+      at = frames(1, const Duration(milliseconds: 42), from: at);
       await tester.pump();
       expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
       await tester.pump(RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+
+      // 30 Hz (~34 ms) non-touch animation also boosts within 2 motion gaps.
+      calls.clear();
+      at = frames(1, blink, from: at);
+      at = frames(2, const Duration(milliseconds: 34), from: at);
+      await tester.pump();
+      expect(calls, ['setFrameActive true']);
+      await tester.pump(RefreshRateService.idleAfter);
+      expect(calls, ['setFrameActive true', 'setFrameActive false']);
+    });
+
+    testWidgets('long motion says active once, with no renewals and no timer per frame', (tester) async {
+      final calls = record();
+      RefreshRateService.instance.start();
+      var timers = 0;
+      final counted = Zone.current.fork(
+        specification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+            timers++;
+            return parent.createTimer(zone, duration, callback);
+          },
+        ),
+      );
+      var at = Duration.zero;
+      for (var i = 0; i < 1000; i++) {
+        await tester.pump(cadence);
+        at += cadence;
+        counted.run(() => RefreshRateService.instance.frameForTest(at));
+      }
+      await tester.pump();
+      expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
+      await tester.pump(RefreshRateService.idleAfter);
+      expect(calls.last, 'setFrameActive false');
+      // 8 s of frames: about one timer per 700 ms, where it was one per frame.
+      expect(timers, lessThan(20));
     });
 
     testWidgets('modes pass through and frames do nothing outside auto', (tester) async {
@@ -206,7 +279,7 @@ void main() {
     testWidgets('it ends after the motion even with a cursor still blinking', (tester) async {
       final calls = record();
       RefreshRateService.instance.start();
-      var at = frames(10, cadence, from: blink);
+      var at = await play(tester, 10, cadence, from: blink);
       await tester.pump(blink);
       at = frames(1, blink, from: at);
       await tester.pump(const Duration(milliseconds: 199));
@@ -221,10 +294,9 @@ void main() {
     testWidgets('one slow frame in a long motion doesn\'t release it', (tester) async {
       final calls = record();
       RefreshRateService.instance.start();
-      var at = frames(10, cadence, from: blink);
-      await tester.pump(const Duration(milliseconds: 80));
-      at = frames(1, const Duration(milliseconds: 80), from: at);
-      frames(10, cadence, from: at);
+      var at = await play(tester, 10, cadence, from: blink);
+      at = await play(tester, 1, const Duration(milliseconds: 80), from: at);
+      await play(tester, 10, cadence, from: at);
       await tester.pump();
       expect(calls, ['setRefreshRateMode auto', 'setFrameActive true']);
       await tester.pump(RefreshRateService.idleAfter);
@@ -234,8 +306,8 @@ void main() {
       final calls = record();
       RefreshRateService.instance.start();
       // 2.5 s of frames from the first active: renewed at 1 s and at 2 s.
-      final at = frames(RefreshRateService.motionFrames, cadence, from: blink);
-      frames(2500 ~/ cadence.inMilliseconds, cadence, from: at);
+      final at = await play(tester, RefreshRateService.motionFrames, cadence, from: blink);
+      await play(tester, 2500 ~/ cadence.inMilliseconds, cadence, from: at);
       await tester.pump();
       expect(calls, ['setRefreshRateMode auto', 'setFrameActive true', 'setFrameActive true', 'setFrameActive true']);
       await tester.pump(RefreshRateService.idleAfter);

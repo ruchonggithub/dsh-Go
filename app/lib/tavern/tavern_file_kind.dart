@@ -1,13 +1,13 @@
-// One door for everything a tavern takes in (docs/design/roleplay-roadmap.md
-// §4): what a picked file is — a card, a preset, a lorebook, regex, a quick
-// reply set or a chat — told by its name and contents, never by asking.
+// One door for everything a tavern takes in: what a picked file is — a card, a preset, a lorebook, regex, a quick
+// reply set, a chat or 酒馆助手 scripts — told by its name and contents, never
+// by asking.
 
 import 'dart:convert';
 import 'dart:typed_data';
 
 import 'tavern_st_theme.dart';
 
-enum TavernFileKind { card, preset, lorebook, regex, quickReplies, chat, stTheme, unknown }
+enum TavernFileKind { card, preset, lorebook, regex, quickReplies, chat, stTheme, helperScripts, unknown }
 
 /// What [bytes] (a file named [name]) is.
 TavernFileKind tavernFileKindOf(String name, Uint8List bytes) {
@@ -20,6 +20,7 @@ TavernFileKind tavernFileKindOf(String name, Uint8List bytes) {
     final Map<String, Object?> map => _kindOfMap(map),
     final List<Object?> list when list.isNotEmpty && list.every((e) => e is Map && e.containsKey('findRegex')) =>
       TavernFileKind.regex,
+    final List<Object?> list when list.isNotEmpty && list.every(_isHelperScript) => TavernFileKind.helperScripts,
     _ => TavernFileKind.unknown,
   };
 }
@@ -32,6 +33,7 @@ TavernFileKind _kindOfMap(Map<String, Object?> map) {
       (data is Map && data.containsKey('first_mes'))) {
     return TavernFileKind.card;
   }
+  if (_isHelperScript(map)) return TavernFileKind.helperScripts;
   if (map['format'] == 'dsh-preset-enhance') return TavernFileKind.preset;
   if (tavernIsStTheme(map)) return TavernFileKind.stTheme;
   if (map.containsKey('qrList')) return TavernFileKind.quickReplies;
@@ -45,6 +47,14 @@ TavernFileKind _kindOfMap(Map<String, Object?> map) {
   }
   return TavernFileKind.unknown;
 }
+
+/// A 酒馆助手 script ({type: script, content}) or folder of them ({type:
+/// folder, scripts}), as it exports one.
+bool _isHelperScript(Object? node) => switch (node) {
+  {'type': 'script', 'content': String _} => true,
+  {'type': 'folder', 'scripts': List<Object?> _} => true,
+  _ => false,
+};
 
 /// [bytes] as JSON (a leading BOM allowed), or null.
 Object? _json(Uint8List bytes) {
@@ -85,7 +95,7 @@ String? tavernChatCharacterName(Uint8List bytes) {
   try {
     var text = utf8.decode(bytes);
     if (text.startsWith('﻿')) text = text.substring(1);
-    final first = const LineSplitter().convert(text).firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+    final first = LineSplitter.split(text).firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
     final head = jsonDecode(first);
     final name = head is Map ? head['character_name'] : null;
     return name is String && name.trim().isNotEmpty ? name.trim() : null;

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui.dart';
+import 'package:dsh_app/ui/chat/dsh_ui/dsh_ui_skeleton.dart' show DshUiGhost, DshUiGhostParts;
 import 'package:dsh_app/ui/theme/app_icons.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -96,6 +97,33 @@ Widget host(
 
 void main() {
   setUpAll(loadTestFonts);
+
+  testWidgets('an open visual card reuses its skeleton while the inferred shape stays the same', (tester) async {
+    final source = ValueNotifier('{"type":"stack","title":"比较","children":[{"type":"metric","label":"');
+    addTearDown(source.dispose);
+    await tester.pumpWidget(
+      testApp(
+        Scaffold(
+          body: ValueListenableBuilder<String>(
+            valueListenable: source,
+            builder: (_, text, _) => DshUiBlock(source: text, streaming: true, closed: false),
+          ),
+        ),
+      ),
+    );
+    final skeleton = find.byType(DshUiSkeleton);
+    final first = tester.widget<DshUiSkeleton>(skeleton);
+    source.value += '数量","value":10';
+    await tester.pump();
+    expect(tester.widget<DshUiSkeleton>(skeleton), same(first));
+    // The metric is finished: it shows in the real card, the chart being
+    // written as a placeholder below it.
+    source.value += '},{"type":"chart"';
+    await tester.pump();
+    expect(find.byType(DshUiCard), findsOneWidget);
+    final tail = tester.widget<DshUiGhostParts>(find.byType(DshUiGhostParts).last);
+    expect(tail.parts.single.kind, DshUiGhost.chart);
+  });
 
   testWidgets('dragging away cancels option press; busy send stays unscaled', (tester) async {
     final outbox = Outbox()..gate = Completer<bool>();

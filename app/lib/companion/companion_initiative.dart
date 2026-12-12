@@ -61,6 +61,7 @@ class CompanionInitiativeClock {
 class CompanionInitiativeRestore {
   const CompanionInitiativeRestore.newLedger() : _status = 'new', _value = null;
   const CompanionInitiativeRestore.loaded(Object? value) : _status = 'loaded', _value = value;
+  const CompanionInitiativeRestore.projected(Map<String, Object?> value) : _status = 'projected', _value = value;
   const CompanionInitiativeRestore.unavailable() : _status = 'unavailable', _value = null;
 
   final String _status;
@@ -193,7 +194,7 @@ class CompanionInitiativeRecord {
   final CompanionNightRecord? night;
   List<int> get optionalAtMs => [...inviteAtMs, ...signalAtMs]..sort();
 
-  static CompanionInitiativeRecord? _read(Object? value) {
+  static CompanionInitiativeRecord? _read(Object? value, {required bool projected}) {
     const v1 = {'v', 'lastGreetingAtMs', 'inviteAtMs', 'declinedUntilMs'};
     const v2 = {...v1, 'signalAtMs', 'night'};
     if (value is! Map || (value['v'] != 1 && value['v'] != 2)) return null;
@@ -203,11 +204,11 @@ class CompanionInitiativeRecord {
     final declined = _natural(value['declinedUntilMs']);
     if ((last != null && _natural(last) == null) || declined == null) return null;
     List<int>? times(Object? raw) {
-      if (raw is! List || raw.length > CompanionInitiativePace.loosest.maxPerDay) return null;
+      if (raw is! List || (!projected && raw.length > CompanionInitiativePace.loosest.maxPerDay)) return null;
       final result = <int>[];
       for (final v in raw) {
         final t = _natural(v);
-        if (t == null || (result.isNotEmpty && t - result.last < CompanionInitiativePace.loosest.gapMs)) return null;
+        if (t == null || (result.isNotEmpty && t < result.last)) return null;
         result.add(t);
       }
       return result;
@@ -216,10 +217,14 @@ class CompanionInitiativeRecord {
     final invites = times(value['inviteAtMs']);
     final signals = value['v'] == 1 ? <int>[] : times(value['signalAtMs']);
     if (invites == null || signals == null) return null;
-    final all = [...invites, ...signals]..sort();
-    if (all.length > CompanionInitiativePace.loosest.maxPerDay) return null;
-    for (var i = 1; i < all.length; i++) {
-      if (all[i] - all[i - 1] < CompanionInitiativePace.loosest.gapMs) return null;
+    // SQLite enforces quota at reservation. After a clock rollback its projection can
+    // place separately admitted spends close together, or in the same daily window.
+    if (!projected) {
+      final all = [...invites, ...signals]..sort();
+      if (all.length > CompanionInitiativePace.loosest.maxPerDay) return null;
+      for (var i = 1; i < all.length; i++) {
+        if (all[i] - all[i - 1] < CompanionInitiativePace.loosest.gapMs) return null;
+      }
     }
     final rawNight = value['night'];
     final night = rawNight == null ? null : CompanionNightRecord.read(rawNight);
@@ -261,6 +266,7 @@ class CompanionInitiativeView {
     required this.enabled,
     required this.accessible,
     required this.contextKey,
+    this.notificationAvailable = false,
   });
 
   /// Combine independently observed gates; do not include this controller's
@@ -302,6 +308,10 @@ class CompanionInitiativeView {
   final bool accessible;
   final String contextKey;
 
+  /// A retained background conversation can deliver signals, not room greetings
+  /// or cushion invitations. It is never counted as visible/resumed presence.
+  final bool notificationAvailable;
+
   Map<String, Object?> toJson() => {
     'visible': visible,
     'resumed': resumed,
@@ -309,6 +319,7 @@ class CompanionInitiativeView {
     'enabled': enabled,
     'accessible': accessible,
     'contextKey': contextKey,
+    if (notificationAvailable) 'notificationAvailable': true,
   };
 }
 
@@ -385,7 +396,7 @@ class CompanionInitiativeTicket {
     'kind': kind.name,
     'ownerEpoch': ownerEpoch,
     'stayId': stayId,
-    if (signalId != null) 'signalId': signalId,
+    'signalId': ?signalId,
     'contextKey': contextKey,
   };
 }
@@ -468,10 +479,10 @@ class _State {
   _State(this.lastNow, CompanionInitiativeRestore restored) {
     if (restored._status == 'new') {
       record = CompanionInitiativeRecord._(null, [], 0);
-    } else if (restored._status != 'loaded') {
+    } else if (restored._status == 'unavailable') {
       fault = 'ledger-unavailable';
     } else {
-      record = CompanionInitiativeRecord._read(restored._value);
+      record = CompanionInitiativeRecord._read(restored._value, projected: restored._status == 'projected');
       if (record == null) {
         fault = 'ledger-invalid';
       } else if ((record!.lastGreetingAtMs != null && record!.lastGreetingAtMs! > lastNow.wallMs) ||
@@ -528,6 +539,8 @@ class _State {
 
   bool get eligible =>
       fault == null && inRoom && (view?.visible ?? false) && view!.resumed && !view!.blocked && view!.enabled;
+  bool get signalEligible =>
+      eligible || (fault == null && inRoom && view?.notificationAvailable == true && !view!.blocked && view!.enabled);
   bool get quietEligible => eligible && stay != null && !stay!.interacted && !stay!.invited;
 
   Map<String, Object?> toJson() => {
@@ -639,6 +652,10 @@ class CompanionInitiativeController {
       case CompanionInitiativeEventType.userActivation:
         _userAction(s, effects);
       case CompanionInitiativeEventType.dropOffer:
+        if (s.display?.ticket.id == event.ticketId) {
+          // An uncertain render consumes its quota but owns no visible slot.
+          _cancel(s, effects, 'presentation-unconfirmed');
+        }
         if (s.ticket?.id == event.ticketId) {
           effects.add(
             CompanionInitiativeEffect._(
@@ -684,7 +701,7 @@ class CompanionInitiativeController {
         if (ticket == null || ticket.id != event.ticketId) break;
         s.ticket = null;
         final current =
-            s.eligible &&
+            (ticket.kind == CompanionPromptKind.signal ? s.signalEligible : s.eligible) &&
             s.display == null &&
             ticket.ownerEpoch == s.ownerEpoch &&
             ticket.stayId == s.stay?.id &&
@@ -742,7 +759,7 @@ class CompanionInitiativeController {
       case CompanionInitiativeEventType.signal:
         if (event.view != null) _applyView(s, event.view!, now, effects);
         final signal = event.signal!;
-        if (!s.eligible ||
+        if (!s.signalEligible ||
             s.display != null ||
             signal.id.isEmpty ||
             signal.contextKey != s.view!.contextKey ||
@@ -776,7 +793,7 @@ class CompanionInitiativeController {
     } else {
       s.quietSinceMono ??= now.monoMs;
     }
-    if (!s.eligible) {
+    if (!s.signalEligible) {
       s.signalQuietSinceMono = null;
     } else {
       s.signalQuietSinceMono ??= now.monoMs;
@@ -836,7 +853,7 @@ class CompanionInitiativeController {
     }
     final oldAccessible = s.view?.accessible;
     s.view = view;
-    if (!s.eligible) {
+    if (!s.signalEligible) {
       s.quietSinceMono = null;
       _cancel(s, effects, 'not-presentable');
     } else if (s.display != null && oldAccessible != view.accessible) {
@@ -928,7 +945,7 @@ class CompanionInitiativeController {
   bool _signalAllows(_State s, CompanionInitiativeClock now) {
     final candidate = s.signal;
     if (candidate == null ||
-        !s.eligible ||
+        !s.signalEligible ||
         s.signalQuietSinceMono == null ||
         now.monoMs - s.signalQuietSinceMono! < pace.quietMs ||
         now.monoMs >= candidate.expiresAtMonoMs ||

@@ -43,14 +43,14 @@ Portions of the phone control feature are derived from Phase
 used under the MIT License with the author's permission.
 ```
 
-### go.dshtui.com 首页（作者交付使用）
+### go.chimneys.ai 首页（原 go.dshtui.com，作者交付使用）
 
 | 项 | 内容 |
 |---|---|
 | 作品 | DSH Go 展示网站：HTML、CSS、JavaScript、内容检查与发布脚本、八张功能展示图 |
 | 作者 | ClayGao233 / 采云师烧饼（https://github.com/ClayGao233 、https://space.bilibili.com/28879571） |
 | 许可 | 作者交付给本项目用于 go.dshtui.com；交付包未附许可证声明，不在本仓库的 AGPL-3.0 授权范围内 |
-| 用途 | `https://go.dshtui.com/` 首页 |
+| 用途 | `https://go.chimneys.ai/` 首页 |
 
 本仓库位置：`site/home/`。在交付版本上的改动：产品名统一写作「DSH Go」，填写作者、下载、仓库、贡献者和分享元信息（`dist/site-config.js`），加入页面 CSP、下载二维码、第二个下载链接和 Star 数（`dist/index.html`、`dist/author-ui.js`、`dist/refinements.css` 末尾），统一换行符；没有发布的工作文件（作者说明、备份脚本、未用到的图片）未收入。功能展示图依据 DSH Go 的界面截图制作，含 DSH Go 的品牌图形和鲸娘形象（见 `ASSETS.md`）。页底保留作者的「网页开发」署名。
 
@@ -68,7 +68,7 @@ used under the MIT License with the author's permission.
 - `chat/`：`chat_header.dart`、`chat_list.dart`、`chat_screen.dart`、`composer.dart`、`model_sheet.dart`
 - `chat/render/`：`ansi_text.dart`、`code_block.dart`、`diff_view.dart`、`markdown_body.dart`
 - `chat/widgets/`：`approval_card.dart`、`assistant_message.dart`、`question_card.dart`、`thinking_pill.dart`、`tool_row.dart`、`user_bubble.dart`
-- `common/`：`app_sheet.dart`、`glass_pill.dart`、`overscroll_forwarder.dart`、`sheet_navigator.dart`、`status_dot.dart`、`streaming_cursor.dart`、`tool_glyph.dart`
+- `common/`：`app_sheet.dart`、`overscroll_forwarder.dart`、`sheet_navigator.dart`、`status_dot.dart`、`streaming_cursor.dart`、`tool_glyph.dart`
 - `settings/`：`diagnostics_page.dart`、`settings_widgets.dart`
 - `shell/`：`drawer_drag.dart`、`home_shell.dart`、`sessions_drawer.dart`
 - `theme/`：`accent.dart`、`app_theme.dart`、`backdrop.dart`、`highlight_theme.dart`、`motion.dart`、`palette.dart`、`semantic_colors.dart`、`shapes.dart`、`squircle.dart`、`typography.dart`
@@ -134,19 +134,21 @@ DS Bot 的 NOTICE 原文附在文末。
 | 版权人 | Copyright (c) 2026 DSH Remote contributors |
 | 许可 | MIT（全文另见 `packages/dsh_remote/LICENSE-ds-harness-remote`） |
 | 用途 | 远程连接：协议、分帧、校验、加密信道、直连（WebRTC）与连接逻辑 |
-| 对应上游版本 | `7e387df`（Host 插件 0.6.0）；工作区上传协议参考 `479b94341c0d0de63846f21d0fcca26997d158d1`（Host 插件 0.6.2） |
+| 对应上游版本 | `7e387df`（Host 插件 0.6.0）；工作区上传协议参考 `479b94341c0d0de63846f21d0fcca26997d158d1`（Host 插件 0.6.2）；Control 协议、lease 与恢复行为对齐 `77604776fbbc626caa9f95850bb3d5a3fd1248ba`（2026-11-22 main），Dart 移植保留本地 RPC 不重放语义 |
 
 路径均相对 `packages/dsh_remote/`：
 
 | 本仓库文件 | 上游来源 |
 |---|---|
 | `lib/src/server/server_api.dart` | `apps/android/src/services/api.ts`（`RemoteServerApi`，含 `turnCredentials`）、`docs/protocol.md`、`docs/plugin-integration.md` |
-| `lib/src/account/remote_account.dart` | `apps/android/src/services/server-session-manager.ts`、`device-directory.ts`、`connection.ts`（含直连失败后另开纯 Relay 连接）、`packages/plugin/src/cli.ts` |
+| `lib/src/account/remote_account.dart` | `apps/android/src/services/server-session-manager.ts`、`device-directory.ts`、`connection.ts`、`packages/plugin/src/cli.ts`；初次选路失败在同一 tunnel 回落、已确认 lease 的 Control 恢复参考当前 `adaptive-transport.ts`、`server-connection.ts` |
 | `lib/src/carrier/tunnel_carrier.dart` | `packages/client-core/src/remote-gateway.ts`；白名单来自 `packages/plugin/src/harness-remote-bridge.ts`、`terminal-policy.ts`；工作区上传协议与文件名校验参考 `docs/protocol.md`、`packages/plugin/src/workspace-upload.ts`、`rpc-router.ts`（`479b943`），Dart 重写，遵守协议绝对上限，具体路径/版本限制以主机回复为准 |
 | `lib/src/crypto/noise_ik.dart` | `packages/crypto/src/noise.ts`、`packages/crypto/src/index.ts`（会话封装）；Noise IK 状态机为本项目自行实现，经上游作者同意 |
 | `lib/src/channel/secure_channel.dart` | `packages/plugin/src/client-secure-transport.ts`、`packages/plugin/src/server-connection.ts` |
 | `lib/src/channel/rpc_client.dart` | `packages/client-core/src/index.ts`（`RemoteClientCore`） |
 | `lib/src/protocol/control.dart` | `packages/protocol/src/index.ts`（信封、校验、限额、协商、Relay data frame） |
+| `lib/src/protocol/close_semantics.dart` | `packages/protocol/src/close-semantics.ts`（按 code/reason 分类） |
+| `lib/src/transport/control_lease.dart` | `packages/webrtc/src/control-lease.ts`（授权期限、票据轮换、及时确认；Dart 版限制并发续租） |
 | `lib/src/protocol/messages.dart` | `packages/protocol/src/index.ts`（`RemoteMessage`、`SecureMessageCodec`、RPC 载荷） |
 | `lib/src/transport/relay_transport.dart` | `packages/webrtc/src/index.ts`（`RelayTransport`，含 Relay data socket 的 attach）；attach 后发送 `transport.selected`、直连能力协商与 signaling 收发来自 `packages/webrtc/src/adaptive-transport.ts` |
 | `lib/src/transport/webrtc_transport.dart` | `packages/webrtc/src/adaptive-transport.ts`（`negotiate`、`tryWebRtc`、ICE 服务器获取与超时）、`packages/webrtc/src/rtc-data-channel.ts`（发起方、远端候选缓存、选路重试） |
@@ -164,9 +166,9 @@ DS Bot 的 NOTICE 原文附在文末。
 | 项目 | Libraries.dev，https://github.com/Jakubantalik/Libraries.dev （基于提交 `387b049`） |
 | 版权人 | Copyright (c) 2026 Jakub Antalik |
 | 许可 | MIT（只用代码；`LICENSE-MODEL.md` 管的模型文件 `Magnet.mfxl`、`VoicePosition.mfxl` 和 Pro 内容都没有用） |
-| 用途 | 界面特效：思考光球、边框流光、语音辉光、语音光环、机器人头像等，从作者的 TypeScript / Swift / Metal 源码翻译成 Dart、Flutter 着色器和 Kotlin；手机操控时屏幕边缘的色带取自 Distortion waves（`packages/distortion-waves`）着色器里留在屏幕边缘的那部分颜色（rim）和 `WaveRim.lumps` |
+| 用途 | 界面特效：思考光球、边框流光、语音辉光、语音光环、机器人头像等，从作者的 TypeScript / Swift / Metal 源码翻译成 Dart、Flutter 着色器和 Kotlin；手机操控时屏幕边缘的色带取自 Distortion waves（`packages/distortion-waves`）着色器里留在屏幕边缘的那部分颜色（rim）和 `WaveRim.lumps`，叠加的贴边亮线、外晕和绕圈光束取自 Border beam（`packages/border-beam`）的 stroke、bloom 和 rotate |
 
-本仓库位置：`app/lib/ui/fx/`（每个文件第一行注明出处）及其 `app/shaders/fx/` 下的着色器；手机操控的边缘色带在 `app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/EdgeBeam.kt`、`EdgeBeamModel.kt`（同样在文件第一行注明出处）。
+本仓库位置：`app/lib/ui/fx/`（每个文件第一行注明出处）及其 `app/shaders/fx/` 下的着色器；手机操控的边缘色带在 `app/android/app/src/main/kotlin/io/github/ccch1mneyyy/dsh_app/phone/a11y/EdgeBeam.kt`、`EdgeBeamModel.kt`，悬浮条（灵动岛）边上的光束在同目录的 `OverlayLook.kt`（同样在文件第一行注明出处）。
 
 金属质感的着色器 `app/shaders/fx/metal_liquid.frag` 是 metal-fx 用的 Paper Shaders `liquidMetal`（Apache-2.0，Paper Design, Inc.，`@paper-design/shaders` 0.0.80）的 GLSL 翻译，按 metal-fx 的 NOTICE 原文保留：
 
@@ -279,6 +281,32 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 - `app/assets/licenses/lodash-4.17.21-LICENSE.txt`：包内 `LICENSE` 原样，SHA256 `f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc`
 - 来源：npm 镜像的 `lodash-4.17.21.tgz`，与 npm 公布的 integrity `sha512-v2kDEe57lecTulaDIuNTPy3Ry4gLGJ6Z1O3vE1krgXZNrsQ+LFTGHVxVjcXPs17LhbZVGedAJv8XZ1tvj5FvSg==` 一致（2026-11-12 核对）
 
+### Zod 4.6.7（MIT）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | Zod 4.6.7，https://zod.dev （npm 包 `zod@4.6.7`） |
+| 版权人 | Copyright (c) 2025 Colin McDonnell |
+| 许可 | MIT（包内 `LICENSE` 原文） |
+| 用途 | 酒馆整页画布和网页岛里给卡脚本用的全局 `z`，和酒馆助手页面一样预先放好（MVU 的 zod 变量结构、状态栏都要它）；「不运行卡的脚本」开着时不载入 |
+
+- `app/assets/tavern/zod-4.6.7.min.js`：npm 包没有单文件浏览器版，由包内 ESM 打成一个 IIFE。入口 `import * as z from 'zod'; globalThis.z = z;`（整个包，`z.object` 和 `z.z.object` 都在，和酒馆助手一样），命令 `esbuild --bundle --minify --format=iife --target=es2019 --legal-comments=inline --banner:js=…`（esbuild 0.28.2，开头一行注释写明出处和许可）。SHA256 `3320c08ae7b97e5a977aac7ea438f9cb1238020e3a8b3bc7cfde2d1965a4e38a`
+- `app/assets/licenses/zod-4.6.7-LICENSE.txt`：包内 `LICENSE` 原样，SHA256 `3f1189b28e3866e0d979968d466b78f813f76827cfdca1fbb124cc0a5c8841f8`
+- 来源：registry.npmjs.org 的 `zod-4.6.7.tgz`，与 npm 公布的 integrity `sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==` 一致（2026-11-20 核对）
+
+### YAML 2.9.1（ISC）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | yaml 2.9.1，https://eemeli.org/yaml/ （npm 包 `yaml@2.9.1`） |
+| 版权人 | Copyright Eemeli Aro <eemeli@gmail.com> |
+| 许可 | ISC（包内 `LICENSE` 原文） |
+| 用途 | 同上，全局 `YAML`（`YAML.parse`／`YAML.stringify`） |
+
+- `app/assets/tavern/yaml-2.9.1.min.js`：同 Zod 的做法，入口 `import YAML from 'yaml'; globalThis.YAML = YAML;`。SHA256 `ccdebd91f1f455d059da218b7f794aaa794705781740e67e94cd0dba0419df29`
+- `app/assets/licenses/yaml-2.9.1-LICENSE.txt`：包内 `LICENSE` 原样，SHA256 `5bba27375d93e9119f76c1015f7672cf9ad5f70952296e0842fb2243d6376869`
+- 来源：registry.npmjs.org 的 `yaml-2.9.1.tgz`，与 npm 公布的 integrity `sha512-3NxN8+78OdzbT7C/WjGsyfPAtJaN3FNDsWxv7Y7mcDsT/oOmgW8BpyQQFFBnvZE3j9Y2Sdz1ULFLezL7Eb2yFw==` 一致（2026-11-20 核对）
+
 ### JetBrains Mono（SIL OFL 1.1）
 
 | 项 | 内容 |
@@ -288,6 +316,55 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 | 许可 | SIL Open Font License 1.1，全文见 `app/assets/fonts/OFL.txt` |
 | 用途 | 代码字体，随 App 分发，也注入网页版 |
 | 文件 | `app/assets/fonts/JetBrainsMono-*.ttf` |
+
+### Noto Serif SC（SIL OFL 1.1）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | Noto Serif SC，https://github.com/notofonts/noto-cjk （与思源宋体同源） |
+| 版权人 | © 2017-2023 Adobe (http://www.adobe.com/) |
+| 许可 | SIL Open Font License 1.1，全文见 `app/assets/fonts/OFL.txt`（App 内「开源许可」页内嵌同一文本） |
+| 用途 | 鲸屿卡片与 360° 盒庭的房间名、短句和落款（`app/lib/ui/whale_island/`） |
+| 文件 | `app/assets/fonts/WhaleIslandSerif-{Regular,SemiBold}.ttf` |
+
+- 本地改动：`app/tool/make_whale_island_fonts.py` 从可变字体 `NotoSerifSC-VF.ttf`（Version 2.02）实例化出 wght 400 / 600 两个静态字重，只保留卡片文案、房间名与可打印 ASCII 用到的字形；字体内部名称未改。
+
+### Cormorant Garamond（SIL OFL 1.1）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | Cormorant Garamond，https://github.com/CatharsisFonts/Cormorant |
+| 版权人 | Copyright 2015 The Cormorant Project Authors (github.com/CatharsisFonts/Cormorant) |
+| 许可 | SIL Open Font License 1.1，全文见 `app/assets/fonts/OFL.txt`（App 内「开源许可」页内嵌同一文本） |
+| 用途 | 鲸屿卡片上房间的英文名与英文短句（意大利斜体） |
+| 文件 | `app/assets/fonts/WhaleIslandItalic.ttf` |
+
+- 本地改动：同一脚本取 `@fontsource/cormorant-garamond` 的 latin 500 italic（Version 4.001），只保留可打印 ASCII 与少量标点。
+
+### KayKit: Furniture Bits (1.0)（CC0 1.0 Public Domain）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | KayKit: Furniture Bits (1.0)，https://github.com/KayKit-Game-Assets/KayKit-Furniture-Bits-1.0 （提交 `96d5930a8dbdb363409bbc2d3341718b00e17c9c`） |
+| 作者 | Kay Lousberg（https://www.kaylousberg.com ） |
+| 许可 | CC0 1.0 Universal（Public Domain Dedication，https://creativecommons.org/publicdomain/zero/1.0/ ）；上游 `LICENSE.txt` 原文存于 `app/assets/licenses/kaykit-furniture-bits.txt` |
+| 用途 | 鲸屿 3D 微缩盒庭（`app/assets/whale_island/index.html`）的室内家具 `.gltf` 模型素材 |
+
+- 来源与打包：`tooling/whale-island/pack_kaykit.mjs` 从上游仓库选取精选室内家具 `.gltf` 模型与贴图，离线打入静态单文件 `app/assets/whale_island/index.html`；原始模型仓库不直接提交进本仓库。
+- 本地改动：运行时按鲸屿 DNA 的 `theme` 与 `accentPalette` 对材质色盘与 PBR 贴图进行程序化重染与粗糙度/法线微调，保留上游几何造型。
+- 条款兼容性：CC0 1.0 Public Domain 允许在个人、教育和商业项目中自由使用、修改并随本项目（AGPL-3.0）及 App 资产再分发，不强制署名；本文件与 `app/assets/licenses/kaykit-furniture-bits.txt` 仍保留作者致谢与上游原始许可文件全文。
+
+### Three.js（MIT）
+
+| 项 | 内容 |
+|---|---|
+| 项目 | Three.js，https://threejs.org （https://github.com/mrdoob/three.js ，npm 包 `three`，锁定版本见 `tooling/whale-island/package.json`） |
+| 版权人 | Copyright © 2010-2026 three.js authors |
+| 许可 | MIT（全文见文末「MIT License」） |
+| 用途 | 鲸屿 3D 微缩盒庭（`app/assets/whale_island/index.html`）的 WebGL2 渲染内核与 `three/addons` 组件（`OrbitControls`、`GLTFLoader`、`EffectComposer`、`RenderPass`、`UnrealBloomPass`、`OutputPass`、`RoomEnvironment` 等） |
+
+- 打包方式：`tooling/whale-island/build.mjs` 从 `tooling/whale-island/package.json` 锁定的 `three` npm 包离线打包进单文件 `app/assets/whale_island/index.html`（零外网 CDN 请求）；未修改 Three.js 源码，仅按需 tree-shake 打包。
+- 条款兼容性：MIT 与本项目 AGPL-3.0 兼容；发行前须核对打包产物中的 `three` 锁定版本与本声明一致，并按 `app/lib/ui/common/third_party_licenses.dart` 的约定同步 App 内「开源许可」页登记。
 
 ## 三、随 App 分发的原生库
 
@@ -302,6 +379,7 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 | Bouncy Castle（`bcprov`、`bcpkix-jdk15to18`） | 1.81 | Bouncy Castle Licence（MIT 条款） | Copyright (c) 2000-2023 The Legion of the Bouncy Castle Inc. | 自签名 ADB 客户端证书 |
 | XZ for Java（`org.tukaani:xz`） | 1.10 | 0BSD | Copyright (C) The XZ for Java authors and contributors | 解压 `.tar.xz` 运行时包 |
 | AndroidX WebKit | 1.15.0 | Apache-2.0 | The Android Open Source Project | 网页插件的深色模式 |
+| AndroidX Media3（`androidx.media3:media3-exoplayer`） | 1.8.0 | Apache-2.0 | The Android Open Source Project | 自定义启动视频和视频壁纸的播放（壁纸无缝循环） |
 | flutter_webrtc（pub 包，含 Android 插件代码） | 1.6.3 | MIT；其 NOTICE 另含 react-native-webrtc（MIT，Copyright (c) 2015 Howard Yang）与 `SimulcastVideoEncoderFactoryWrapper.kt`（Apache-2.0，Copyright 2017, Lyo Kato；Copyright 2017-2021, Shiguredo Inc.），原文见文末 | Copyright (c) 2018 湖北捷智云技术有限公司 | DSH Remote 直连（P2P / TURN）的 DataChannel；只用数据通道，不碰麦克风、摄像头和音频会话 |
 | WebRTC Android SDK（`io.github.webrtc-sdk:android`，libwebrtc m150） | 150.7871.04 | BSD-3-Clause，另附 Google 的专利授权（PATENTS） | Copyright (c) 2011, The WebRTC project authors | flutter_webrtc 的原生 WebRTC（`libjingle_peerconnection_so.so`，每个 ABI 一份） |
 | AudioSwitch（`com.github.davidliu:audioswitch`，twilio/audioswitch 的分支） | `039a35aefab7747c557242fa216c9ea11743b604` | Apache-2.0 | Copyright 2020 Twilio, inc. | flutter_webrtc 的音频路由依赖；DSH Go 不建音频轨，不会启用 |
@@ -316,7 +394,7 @@ Libraries.dev metal-fx, translated to Flutter GLSL.
 
 ### tawcroot（tawc，MIT）
 
-「tawcroot 加速启动」（设置 → 开发者选项，默认关闭）用的 `libtawcroot.so`，由 `runtime/tawcroot/build.py` 从 [tawc](https://github.com/wmww/tawc) 固定提交 `a49a4075228f4801dadc1eee584aed33fe8ea4ce`（源码归档 SHA-256 `74487243bde86c303e786e79cd4a13e98c3279cae4ab7725dcf5fa51c0b530c1`）的 `tawcroot/src`、`tawcroot/include` 原样编译，没有修改上游源码。tawc 的 README 写明 `deps/` 以外的代码都是 MIT（[LICENSE.MIT](https://github.com/wmww/tawc/blob/a49a4075228f4801dadc1eee584aed33fe8ea4ce/LICENSE.MIT)）；整个项目因 `deps/` 里的 GPLv3 代码按 GPLv3 发布，那部分我们不编译、不分发。
+「tawcroot 加速启动」用的 `libtawcroot.so`，由 `runtime/tawcroot/build.py` 从 [tawc](https://github.com/wmww/tawc) 固定提交 `a49a4075228f4801dadc1eee584aed33fe8ea4ce`（源码归档 SHA-256 `74487243bde86c303e786e79cd4a13e98c3279cae4ab7725dcf5fa51c0b530c1`）的 `tawcroot/src`、`tawcroot/include` 编译；编译前打上本地覆片 `runtime/tawcroot/bind-aware-oracle.diff`（修复经手机存储快捷链接访问子路径误报 EACCES）及 `runtime/tawcroot/shm-bind-precedence.diff`（显式 `/dev/shm` 绑定优先，保留跨进程共享语义），其余是上游原样。tawc 的 README 写明 `deps/` 以外的代码都是 MIT（[LICENSE.MIT](https://github.com/wmww/tawc/blob/a49a4075228f4801dadc1eee584aed33fe8ea4ce/LICENSE.MIT)）；整个项目因 `deps/` 里的 GPLv3 代码按 GPLv3 发布，那部分我们不编译、不分发。
 
 - 版权：Copyright (c) 2026 Sophie Winter
 - 许可：MIT（全文见文末「MIT License」），App 内「开源许可」页的 `tawcroot (tawc)` 条目附全文
@@ -388,7 +466,7 @@ APK 内置的 Linux 运行时由 `runtime/build-runtime.sh` 构建，以下组�
 
 | 组件 | 版本 | 来源 | 许可 |
 |---|---|---|---|
-| proot | 5.1.107.102 | Termux（源码 https://github.com/termux/proot） | GPL-2.0（`licenses/proot-COPYING.txt`） |
+| proot | 5.1.107.105 | Termux（源码 https://github.com/termux/proot） | GPL-2.0（`licenses/proot-COPYING.txt`） |
 | libtalloc | 2.5.0 | Termux | LGPL-3.0-or-later（`licenses/libtalloc-notice.txt`） |
 | libandroid-shmem | 0.7 | Termux | BSD-3-Clause（`licenses/libandroid-shmem-copyright.txt`） |
 | Ubuntu Base 与软件包（tzdata、ca-certificates、git 及依赖） | 24.04.5 | Canonical / Ubuntu | 各包自带，见 `/usr/share/doc/` |
@@ -397,7 +475,7 @@ APK 内置的 Linux 运行时由 `runtime/build-runtime.sh` 构建，以下组�
 | pnpm | 11.28.5 | npm | MIT |
 | DeepSeek Harness 主包（`@deepseek-ai/dsh`） | 0.2.1-rc.4 | npm | MIT；构建补丁集合由 `runtime/patches/pins.json` 决定 |
 
-GPL / LGPL 组件的对应源码：proot、libtalloc、libandroid-shmem 的二进制取自 Termux 官方 apt 仓库（https://packages.termux.dev/apt/termux-main ），`runtime/build-runtime.sh` 固定了每个 .deb 的 SHA-256。源码分别在 https://github.com/termux/proot （tag `v5.1.107.102`，构建时一并下载并核对哈希）、https://www.samba.org/ftp/talloc/ （2.5.0）、https://github.com/termux/libandroid-shmem （0.7）；Termux 的构建配方在 https://github.com/termux/termux-packages 。本项目对这三个二进制的修改只有上面说的 DT_NEEDED / DT_SONAME 改名。
+GPL / LGPL 组件的对应源码：proot、libtalloc、libandroid-shmem 的二进制取自 Termux 官方 apt 仓库（https://packages.termux.dev/apt/termux-main ），`runtime/build-runtime.sh` 固定了每个 .deb 的 SHA-256。源码分别在 https://github.com/termux/proot （tag `v5.1.107.105`，构建时一并下载并核对哈希）、https://www.samba.org/ftp/talloc/ （2.5.0）、https://github.com/termux/libandroid-shmem （0.7）；Termux 的构建配方在 https://github.com/termux/termux-packages 。本项目对这三个二进制的修改只有上面说的 DT_NEEDED / DT_SONAME 改名。
 
 ### npm 传递依赖与发行核验
 
@@ -436,7 +514,7 @@ OpenHarmony 的虚拟 shell / 搜索 / Git 适配使用独立固定依赖。逐�
 |---|---|---|---|
 | just-bash | 3.6.0 | npm / vercel-labs/just-bash | 包声明 Apache-2.0；非可选闭包和随包嵌入内容分别登记，不能把全部文件概括为 Apache-2.0 |
 | isomorphic-git | 1.44.9 | npm / isomorphic-git/isomorphic-git | 包声明 MIT；Node 实际入口还含 @zenfs/core/path 的 LGPL-3.0-or-later 片段，原通知与 GNU 条款已单列 |
-| re2js | 1.3.3 | npm / le0pard/re2js | MIT；已补直接依赖声明；OHOS 私有 Unicode 适配的修改说明与可重现构建见 `runtime/ohos/process/M4-1.md`，保留原 MIT 通知 |
+| re2js | 1.3.3 | npm / le0pard/re2js | MIT；已补直接依赖声明；OHOS 私有 Unicode 适配说明与归属见 `runtime/ohos/process/README.md` 与 `runtime/ohos/process/regex-src/NOTICE.md`，保留原 MIT 通知 |
 | Angular style_parser 编译副本 | 提交 `92e41e9cb417223d9888a4c23b4c0e73188f87d0` | `@mixmark-io/domino` 2.2.0 及 just-bash 3.6.0 实际捆绑文件 | MIT；Copyright (c) 2010-2022 Google LLC.；精确上游全文与两处原始许可头单独收录，同时保留 domino 的 BSD-2-Clause |
 | 其余非可选依赖 | 见 process/package-lock.json 与逐包索引 | 固定 npm 包 | 包括 TypeScript 5.9.3、sql.js 1.15.2、undici 7.29.0、run 2.1.3 等；完整 ThirdPartyNoticeText、AUTHORS、嵌入 QuickJS/devalue 通知、双许可和原始许可注释均按原文收录 |
 | esbuild / 实际主机 @esbuild/linux-x64 | 0.27.3 / 0.27.3 | npm / evanw/esbuild | MIT，Copyright (c) 2020 Evan Wallace；主机构建工具，不据此声称已打入 HAP |
@@ -467,6 +545,7 @@ Copyright (c) 2023 Phosphor Icons                              (Phosphor Icons)
 Copyright (c) 2021 RikkaW                                      (Shizuku-API)
 Copyright (c) 2018 湖北捷智云技术有限公司                        (flutter_webrtc)
 Copyright (c) 2015 Howard Yang                                 (react-native-webrtc)
+Copyright © 2010-2026 three.js authors                         (Three.js)
 ```
 
 discourse-emojis 上游未附 LICENSE 文件与版权行，按其 gemspec 声明的 MIT 使用。
@@ -495,7 +574,7 @@ SOFTWARE.
 
 ### Apache License 2.0
 
-适用于 DS Bot、Material Icons、libadb-android、Conscrypt、AndroidX WebKit。
+适用于 DS Bot、Material Icons、libadb-android、Conscrypt、AndroidX WebKit、AndroidX Media3。
 
 ```text
                                  Apache License
@@ -978,6 +1057,7 @@ of the date such litigation is filed.
 ### 其他许可证
 
 - SIL Open Font License 1.1：`app/assets/fonts/OFL.txt`
+- CC0 1.0 Universal（KayKit: Furniture Bits (1.0)）：https://creativecommons.org/publicdomain/zero/1.0/ ；上游原始声明全文随 App 资产存放于 `app/assets/licenses/kaykit-furniture-bits.txt`
 - GNU LGPL-3.0（spake2-android、libtalloc）：https://www.gnu.org/licenses/lgpl-3.0.txt ；它以 GNU GPL-3.0 为基础，两份全文一并附在 App 内许可页的 spake2-android 条目里：https://www.gnu.org/licenses/gpl-3.0.txt
 - GNU GPL-2.0（proot）：随 APK 附带于 `assets/runtime/licenses/proot-COPYING.txt`
 

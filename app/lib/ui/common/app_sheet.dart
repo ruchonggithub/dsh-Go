@@ -16,6 +16,7 @@ import '../theme/semantic_colors.dart';
 import '../theme/shapes.dart';
 import '../theme/sheet_recede.dart';
 import '../theme/surfaces.dart';
+import '../theme/theme_style.dart';
 import 'sheet_title_bar.dart';
 import 'sheet_dismissal.dart';
 
@@ -62,6 +63,7 @@ Future<T?> showAppSheet<T>(
   bool isScrollControlled = false,
   bool glass = true,
   SheetDismissal? dismissal,
+  void Function(ModalRoute<Object?> route, Route<dynamic>? nextRoute)? onRouteChanged,
 }) {
   final policy = dismissal ?? (heightFactor == null ? SheetDismissal.drag : SheetDismissal.button);
   final draggable = policy == SheetDismissal.drag;
@@ -86,8 +88,14 @@ Future<T?> showAppSheet<T>(
   // to its content up to there. Width: Material's 640, centred between the
   // (mirrored) side insets.
   final short = MediaQuery.sizeOf(context).height < WindowClass.compactHeight;
-  return showModalBottomSheet<T>(
-    context: context,
+  final navigator = Navigator.of(context);
+  final localizations = MaterialLocalizations.of(context);
+  final route = _AppSheetRoute<T>(
+    onRouteChanged: onRouteChanged,
+    capturedThemes: InheritedTheme.capture(from: context, to: navigator.context),
+    barrierLabel: localizations.scrimLabel,
+    barrierOnTapHint: localizations.scrimOnTapHint(localizations.bottomSheetLabel),
+    modalBarrierColor: Theme.of(context).bottomSheetTheme.modalBarrierColor,
     useSafeArea: true,
     isScrollControlled: isScrollControlled || heightFactor != null,
     scrollControlDisabledMaxHeightRatio: short ? 1 : 9 / 16,
@@ -115,8 +123,11 @@ Future<T?> showAppSheet<T>(
         ],
       );
       Widget surface([Animation<double>? held]) => glass
-          ? _SheetGlass(
+          ? SlidingGlass(
+              motion: ModalRoute.of(context)!.animation!,
               held: held,
+              tier: GlassTier.sheet,
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(AppShape.xl)),
               child: Material(type: MaterialType.transparency, child: content),
             )
           : content;
@@ -125,67 +136,38 @@ Future<T?> showAppSheet<T>(
       );
     }),
   );
+  // Capture the exact route before push makes the owning page non-current.
+  onRouteChanged?.call(route, null);
+  return navigator.push(route).whenComplete(() => onRouteChanged?.call(route, null));
 }
 
-/// A sheet's glass, which blurs only at rest. A moving blur re-samples what is
-/// behind it every frame, far over the frame budget on some GPUs; so while the
-/// route's animation runs or a finger has the sheet, the glass is an opaque
-/// fill, and once it stops the fill clears over [AppMotion.glassIn].
-class _SheetGlass extends StatefulWidget {
-  const _SheetGlass({this.held, required this.child});
-
-  /// How far a [_HeldSheetDrag] has the sheet off its place.
-  final Animation<double>? held;
-  final Widget child;
+/// Only an opted-in owner observes this sheet, including a later route above
+/// it. A bool spanning the returned Future would also cover unrelated pages.
+class _AppSheetRoute<T> extends ModalBottomSheetRoute<T> {
+  _AppSheetRoute({
+    required super.builder,
+    required super.isScrollControlled,
+    super.capturedThemes,
+    super.barrierLabel,
+    super.barrierOnTapHint,
+    super.modalBarrierColor,
+    super.useSafeArea,
+    super.scrollControlDisabledMaxHeightRatio,
+    super.showDragHandle,
+    super.enableDrag,
+    super.isDismissible,
+    super.backgroundColor,
+    super.elevation,
+    super.sheetAnimationStyle,
+    this.onRouteChanged,
+  });
+  final void Function(ModalRoute<Object?> route, Route<dynamic>? nextRoute)? onRouteChanged;
 
   @override
-  State<_SheetGlass> createState() => _SheetGlassState();
-}
-
-class _SheetGlassState extends State<_SheetGlass> with SingleTickerProviderStateMixin {
-  late final AnimationController _settled = AnimationController(vsync: this, duration: AppMotion.glassIn);
-  Animation<double>? _route;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_route != null) return;
-    _route = ModalRoute.of(context)!.animation!..addStatusListener(_onRoute);
-    widget.held?.addListener(_sync);
-    _sync();
+  void didChangeNext(Route<dynamic>? nextRoute) {
+    super.didChangeNext(nextRoute);
+    onRouteChanged?.call(this, nextRoute);
   }
-
-  @override
-  void dispose() {
-    _route?.removeStatusListener(_onRoute);
-    widget.held?.removeListener(_sync);
-    _settled.dispose();
-    super.dispose();
-  }
-
-  void _onRoute(AnimationStatus _) => _sync();
-
-  void _sync() {
-    if (!_route!.isCompleted || (widget.held?.value ?? 0) != 0) {
-      if (_settled.value != 0) _settled.value = 0;
-    } else if (AppMotion.reduced(context)) {
-      _settled.value = 1;
-    } else if (!_settled.isForwardOrCompleted) {
-      unawaited(_settled.forward());
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-    animation: _settled,
-    builder: (context, child) => GlassSurface(
-      tier: GlassTier.sheet,
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(AppShape.xl)),
-      settled: _settled.value,
-      child: child,
-    ),
-    child: widget.child,
-  );
 }
 
 /// A draggable sheet's drag while one of its [SheetDragHolds] is on.
@@ -353,6 +335,11 @@ class SheetGroup extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final horizontal = _InAppSheet.of(context) ? kSheetGutter : 16.0;
+    final themeStyle = DshThemeStyle.of(context);
+    final radius = themeStyle.pack == null ? AppShape.radiusLg : themeStyle.scaledBorderRadius(AppShape.lg);
+    final shape = themeStyle.pack == null
+        ? const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg)
+        : themeStyle.shapeFor(radius);
     return Padding(
       padding: margin ?? EdgeInsets.symmetric(horizontal: horizontal, vertical: 6),
       child: Column(
@@ -366,12 +353,12 @@ class SheetGroup extends StatelessWidget {
             ),
           GlassSurface(
             tier: GlassTier.card,
-            borderRadius: AppShape.radiusLg,
+            borderRadius: radius,
             child: Material(
               // 水波画在玻璃之上,而不是被半透明填充盖住。
               type: MaterialType.transparency,
               clipBehavior: Clip.antiAlias,
-              shape: const RoundedSuperellipseBorder(borderRadius: AppShape.radiusLg),
+              shape: shape,
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 4),
                 child: Column(

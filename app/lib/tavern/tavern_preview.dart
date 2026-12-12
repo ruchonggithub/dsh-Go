@@ -1,7 +1,6 @@
-// A stand-in [Tavern] for building the screens before the engine
-// (packages/dsh_tavern, Pro's T8) lands: two sample characters, an in-memory
-// tree, and canned replies that stream like a model. Nothing is stored and no
-// model is called; the chat page says so ([TavernPreview] → 预览 banner).
+// In-memory preview [Tavern] stand-in (used in preview mode / tests): two
+// sample characters, an in-memory tree, and canned replies that stream like a
+// model. Nothing is stored and no model is called ([TavernPreview] -> 预览 banner).
 
 import 'dart:async';
 import 'dart:convert';
@@ -35,14 +34,13 @@ class PreviewTavern implements Tavern, TavernPreview {
 
   String _id(String prefix) => '$prefix-${++_seq}';
 
-  /// Card scripts (P2 B1) are not simulated here: the bridge says so.
+  /// Card scripts are not simulated here: the bridge says so.
   @override
   late final TavernScriptBridge scripts = _PreviewScripts();
 
   // Library -------------------------------------------------------------------
 
-  /// The list as the engine gives it (T23): the long fields left out, which
-  /// [character] fills in.
+  /// Summary list matching the engine: long fields left out, filled by [character].
   List<TavernCharacter> _characterList() {
     final list = _characters.values.map((c) => _view(c, summary: true)).toList()
       ..sort((a, b) => (b.lastChatAt ?? b.importedAt!).compareTo(a.lastChatAt ?? a.importedAt!));
@@ -526,6 +524,10 @@ class PreviewTavern implements Tavern, TavernPreview {
 
   // Chats ---------------------------------------------------------------------
 
+  /// Nothing the person said here is theirs to count.
+  @override
+  Future<List<DateTime>> sentTimes(DateTime from, DateTime to) async => const [];
+
   @override
   Stream<List<TavernChatSummary>> watchChats({String? characterId}) => _watch(() {
     final list = [
@@ -553,8 +555,7 @@ class PreviewTavern implements Tavern, TavernPreview {
     );
   }
 
-  // Group chats (engine P2 125), in memory: the roster and its settings, and
-  // a batch that has each planned member reply in turn on the shared path.
+  // Group chats, in memory: the roster and its settings, and a batch that has each planned member reply in turn on the shared path.
   // The plan is simpler than the engine's: 列表 and 自然 both take the
   // unmuted members in order (自然 puts one named in your line first), 随机
   // the next who has not spoken since your line, 手动 no one unless named.
@@ -871,7 +872,7 @@ class PreviewTavern implements Tavern, TavernPreview {
         chat,
         node,
         i == 0 ? _cannedFor(text) : _canned[(_seq++) % _canned.length],
-        started: true,
+        fresh: true,
       )) {
         last = event;
         emit(TavernGroupMemberEvent(progress: speaking, characterId: actorId, event: event));
@@ -990,7 +991,7 @@ class PreviewTavern implements Tavern, TavernPreview {
   Stream<TavernEvent> continueReply(String chatId, String nodeId) {
     final chat = _chats[chatId]!;
     final node = chat.nodes[nodeId]!;
-    return _stream(chat, node, '\n\n她停顿了一下，又接着说：「还有一件事……我晚点再告诉你。」', started: false);
+    return _stream(chat, node, '\n\n她停顿了一下，又接着说：「还有一件事……我晚点再告诉你。」', fresh: false);
   }
 
   @override
@@ -1009,18 +1010,20 @@ class PreviewTavern implements Tavern, TavernPreview {
     final node = _Node(_id('n'), parent, TavernRole.character, c.name, '', _clock());
     chat.add(node);
     chat.chosen[parent] = node.id;
-    return _stream(chat, node, text, started: true);
+    return _stream(chat, node, text, fresh: true);
   }
 
-  Stream<TavernEvent> _stream(_Chat chat, _Node node, String text, {required bool started}) {
+  /// [fresh]: a new reply (it may think first); else one continued, which
+  /// starts, as the engine's do, from what it already says.
+  Stream<TavernEvent> _stream(_Chat chat, _Node node, String text, {required bool fresh}) {
     final out = StreamController<TavernEvent>();
     _running[chat.id] = out;
     var stopped = false;
     out.onCancel = () => stopped = true;
     unawaited(() async {
-      if (started) out.add(TavernTurnStarted(chat.message(node)));
+      out.add(TavernTurnStarted(chat.message(node)));
       chat.touch(_clock());
-      if (_thinking && started) {
+      if (_thinking && fresh) {
         for (final piece in _pieces(_sampleReasoning)) {
           await Future<void>.delayed(tick);
           if (stopped || out.isClosed) break;
@@ -1052,13 +1055,13 @@ class PreviewTavern implements Tavern, TavernPreview {
   // Editing the tree ----------------------------------------------------------
 
   @override
-  Future<void> selectSibling(String chatId, String nodeId, int index) async {
+  Future<void> selectSibling(String chatId, String nodeId, [int? index]) async {
     final chat = _chats[chatId]!;
     final node = chat.nodes[nodeId]!;
     final siblings = chat.children(node.parent);
     // As the engine: the chosen sibling's ancestors are all chosen too, so
     // any node of the tree can be made current in one call.
-    var at = siblings[index.clamp(0, siblings.length - 1)];
+    var at = index == null ? node : siblings[index.clamp(0, siblings.length - 1)];
     for (;;) {
       chat.chosen[at.parent] = at.id;
       final parent = at.parent;
@@ -1130,8 +1133,8 @@ class PreviewTavern implements Tavern, TavernPreview {
     ].take(limit).toList();
   }
 
-  // T16, in memory: the card's own lorebook, the whole tree, branch names,
-  // one message out, and lines added without a reply.
+  // In-memory card lorebook, full tree, branch names, single-message delete,
+  // and lines added without a reply.
 
   /// [c]'s card lorebook entries, made when it has none; a copy of its own
   /// (the sample card's book is a constant), kept on the card.
@@ -1361,15 +1364,39 @@ class PreviewTavern implements Tavern, TavernPreview {
 
   @override
   Future<Map<String, Object?>> readSettings({String? chatId}) async {
-    final settings = <String, Object?>{};
+    final settings = <String, Object?>{if (_presets[_defaultPreset] case final selected?) 'preset': selected.raw};
     _mergeSettings(settings, _globalSettings);
     if (_chatSettings[chatId] case final chat?) _mergeSettings(settings, chat);
     return settings;
   }
 
   @override
-  Future<void> setSettings(Map<String, Object?> patch, {String? chatId}) async =>
-      _mergeSettings(chatId == null ? _globalSettings : _chatSettings.putIfAbsent(chatId, () => {}), patch);
+  Future<void> setSettings(Map<String, Object?> patch, {String? chatId}) {
+    final values = chatId == null ? _globalSettings : _chatSettings.putIfAbsent(chatId, () => {});
+    if (chatId == null && patch.containsKey('preset')) {
+      final captured = <String, Object?>{};
+      _mergeSettings(captured, patch);
+      return _presetWrites.run(() => _mergeSettings(values, captured));
+    }
+    return Future<void>.sync(() => _mergeSettings(values, patch));
+  }
+
+  @override
+  Future<void> updateDefaultPresetNumbers(Map<String, num> fields) =>
+      _presetWrites.updateNumbers(fields, (changes) async {
+        final selected = _presets[_defaultPreset];
+        final current = (await readSettings())['preset'];
+        final base = current is Map<String, Object?> && current.isNotEmpty ? current : ChatPreset.stDefault().raw;
+        final updated = {...base, ...changes};
+        if (selected != null) {
+          final saved = await importPreset(jsonEncode(updated), fileName: selected.name);
+          _defaultPreset = saved.preset.id;
+          _globalSettings.remove('preset');
+          _presetsChanged.add(null);
+        } else {
+          _mergeSettings(_globalSettings, {'preset': updated});
+        }
+      });
 
   /// No helper runs in the preview: directing is off, nothing pending, no
   /// runs or proposals.
@@ -1419,6 +1446,7 @@ class PreviewTavern implements Tavern, TavernPreview {
   final _presetsChanged = StreamController<void>.broadcast();
   var _presetCount = 0;
   String? _defaultPreset;
+  final _presetWrites = TavernPresetWriteQueue();
   final _chatPresets = <String, String?>{};
 
   List<TavernPresetSummary> _presetList() =>
@@ -1588,10 +1616,11 @@ class PreviewTavern implements Tavern, TavernPreview {
   }
 
   @override
-  Future<void> setDefaultPreset(String? presetId) async {
+  Future<void> setDefaultPreset(String? presetId) => _presetWrites.run(() {
     _defaultPreset = presetId;
+    _globalSettings.remove('preset');
     _presetsChanged.add(null);
-  }
+  });
 
   @override
   Future<void> bindPreset(String chatId, String? presetId) async {
@@ -1605,6 +1634,119 @@ class PreviewTavern implements Tavern, TavernPreview {
     if (_defaultPreset == presetId) _defaultPreset = null;
     _chatPresets.removeWhere((_, id) => id == presetId);
     _presetsChanged.add(null);
+  }
+
+  /// Global helper scripts, kept in memory as their tree; never run here.
+  final _scriptTree = <Map<String, Object?>>[];
+  final _scriptsChanged = StreamController<void>.broadcast();
+  var _scriptCount = 0;
+
+  List<TavernScriptLibraryEntry> _scriptEntries() => [for (final e in _scriptTree) TavernScriptLibraryEntry(e)];
+
+  /// The item [id] in [nodes] or under them, with the list it is in.
+  (List<Map<String, Object?>>, Map<String, Object?>)? _scriptItem(String id, List<Map<String, Object?>> nodes) {
+    for (final node in nodes) {
+      if (node['id'] == id) return (nodes, node);
+      if (node['type'] != 'folder') continue;
+      if (_scriptItem(id, _scriptChildren(node)) case final found?) return found;
+    }
+    return null;
+  }
+
+  static List<Map<String, Object?>> _scriptChildren(Map<String, Object?> folder) =>
+      (folder['scripts'] ??= <Map<String, Object?>>[]) as List<Map<String, Object?>>;
+
+  @override
+  Future<List<TavernScriptLibraryEntry>> listGlobalScripts() async => _scriptEntries();
+
+  @override
+  Stream<List<TavernScriptLibraryEntry>> watchGlobalScripts() async* {
+    yield _scriptEntries();
+    await for (final _ in _scriptsChanged.stream) {
+      yield _scriptEntries();
+    }
+  }
+
+  /// One script, one folder or a whole tree; each item gets an id of its own.
+  @override
+  Future<List<TavernScriptLibraryEntry>> importGlobalScripts(String text) async {
+    final json = jsonDecode(text);
+    Map<String, Object?> own(Object? node) {
+      final item = Map<String, Object?>.of(node! as Map<String, Object?>);
+      if (item['id'] is! String || _scriptItem(item['id']! as String, _scriptTree) != null) {
+        item['id'] = 'script-${_scriptCount++}';
+      }
+      if (item['type'] == 'folder') item['scripts'] = [for (final child in item['scripts']! as List) own(child)];
+      return item;
+    }
+
+    final added = [
+      for (final node in json is List ? json : [json]) own(node),
+    ];
+    _scriptTree.addAll(added);
+    _scriptsChanged.add(null);
+    return [for (final e in added) TavernScriptLibraryEntry(e)];
+  }
+
+  @override
+  Future<TavernScriptLibraryEntry> setGlobalScriptEnabled(String id, bool enabled) async {
+    final (_, item) = _scriptItem(id, _scriptTree)!;
+    item['enabled'] = enabled;
+    _scriptsChanged.add(null);
+    return TavernScriptLibraryEntry(item);
+  }
+
+  @override
+  Future<void> setGlobalScriptOrder(List<String> ids, {String? folderId}) async {
+    final list = folderId == null ? _scriptTree : _scriptChildren(_scriptItem(folderId, _scriptTree)!.$2);
+    final byId = {for (final e in list) e['id']: e};
+    list
+      ..clear()
+      ..addAll([for (final id in ids) byId[id]!]);
+    _scriptsChanged.add(null);
+  }
+
+  @override
+  Future<void> deleteGlobalScript(String id) async {
+    final (list, item) = _scriptItem(id, _scriptTree)!;
+    list.remove(item);
+    _scriptsChanged.add(null);
+  }
+
+  @override
+  Future<String> exportGlobalScripts({String? id}) async =>
+      jsonEncode(id == null ? _scriptTree : _scriptItem(id, _scriptTree)!.$2);
+
+  /// The global scripts that are on; the preview keeps no preset or card ones.
+  @override
+  Future<TavernChatScripts> chatScripts(String chatId, {String? characterId}) async {
+    final out = <TavernRunnableScript>[];
+    void visit(List<Map<String, Object?>> nodes) {
+      for (final node in nodes) {
+        if (node['type'] == 'folder') {
+          if (node['enabled'] != false) visit(_scriptChildren(node));
+        } else if (node['enabled'] == true && '${node['content'] ?? ''}'.trim().isNotEmpty) {
+          out.add(
+            TavernRunnableScript(
+              owner: TavernScriptOwner(kind: TavernScriptOwnerKind.global, scriptId: node['id']! as String),
+              name: '${node['name'] ?? ''}',
+              content: node['content']! as String,
+            ),
+          );
+        }
+      }
+    }
+
+    visit(_scriptTree);
+    return TavernChatScripts(chatId: chatId, characterId: characterId, scripts: out);
+  }
+
+  @override
+  Stream<TavernChatScripts> watchChatScripts(String chatId, {String? characterId}) async* {
+    yield await chatScripts(chatId, characterId: characterId);
+    await for (final _ in _scriptsChanged.stream) {
+      yield await chatScripts(chatId, characterId: characterId);
+    }
   }
 
   /// The preview files no import reports.

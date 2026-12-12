@@ -76,7 +76,7 @@ final class RegexScript {
     );
   }
 
-  const RegexScript._({
+  RegexScript._({
     required this.id,
     required this.scriptName,
     required this.findRegex,
@@ -107,6 +107,36 @@ final class RegexScript {
   final num? minDepth;
   final num? maxDepth;
   final bool _valid;
+  late final _RegexReplacement _replacement = _RegexReplacement(replaceString);
+}
+
+final class _RegexReplacement {
+  _RegexReplacement(String source) : template = source.replaceAll(_matchMacro, r'$0');
+
+  final String template;
+  late final int templateBytes = regexUtf8Length(template);
+  ({List<String> keys, int bytes})? _captureReferences;
+
+  List<String> referenceKeys(int maximum) {
+    final cached = _captureReferences;
+    var bytes = cached?.bytes ?? 0;
+    if (bytes > maximum) {
+      throw const _DisplayLimit('capture-limit', '捕获引用描述超过内部传输上限。');
+    }
+    if (cached != null) return cached.keys;
+    final keys = <String>{};
+    for (final reference in _captureReference.allMatches(template)) {
+      final key = _referenceKey(reference);
+      if (!keys.add(key)) continue;
+      bytes += regexUtf8Length(key, stopAfter: maximum - bytes - 16) + 16;
+      if (bytes > maximum) {
+        throw const _DisplayLimit('capture-limit', '捕获引用描述超过内部传输上限。');
+      }
+    }
+    final result = keys.toList();
+    _captureReferences = (keys: result, bytes: bytes);
+    return result;
+  }
 }
 
 /// Text transforms with legacy synchronous and protected display paths.
@@ -120,7 +150,17 @@ final class RegexEngine {
     Iterable<RegexScript> characterScripts = const [],
     Iterable<RegexScript> chatScripts = const [],
     this.enabled = true,
-  }) : _scripts = List.unmodifiable([...globalScripts, ...presetScripts, ...characterScripts, ...chatScripts]);
+    List<int> scopeOrder = const [0, 2, 1],
+  }) : _scripts = List.unmodifiable([
+         for (final scope in scopeOrder)
+           ...switch (scope) {
+             0 => globalScripts,
+             1 => characterScripts,
+             2 => presetScripts,
+             _ => const <RegexScript>[],
+           },
+         ...chatScripts,
+       ]);
 
   final bool enabled;
   final List<RegexScript> _scripts;
@@ -237,8 +277,14 @@ final class RegexEngine {
     var result = input;
     var replacements = 0;
     var rules = 0;
-    RegexDisplayResult finish({bool cancelled = false}) =>
-        RegexDisplayResult(text: result, warnings: warnings, replacements: replacements, cancelled: cancelled);
+    final depthLimits = <RegexDepthLimit>{};
+    RegexDisplayResult finish({bool cancelled = false}) => RegexDisplayResult(
+      text: result,
+      warnings: warnings,
+      replacements: replacements,
+      cancelled: cancelled,
+      depthLimits: List.unmodifiable(depthLimits),
+    );
     void warn(RegexScript script, int index, String code, String message) {
       warnings.add(
         RegexDisplayWarning(
@@ -258,7 +304,7 @@ final class RegexEngine {
       return finish();
     }
     final limits = worker.limits;
-    if (regexUtf8Length(input, stopAfter: limits.maxInputBytes) > limits.maxInputBytes) {
+    if (regexExceedsUtf8Limit(input, limits.maxInputBytes)) {
       warnings.add(
         const RegexDisplayWarning(
           ruleId: '',
@@ -283,14 +329,13 @@ final class RegexEngine {
           result.isEmpty) {
         continue;
       }
-      if (depth != null) {
-        final minimum = script.minDepth;
-        final maximum = script.maxDepth;
-        if ((minimum != null && minimum >= -1 && depth < minimum) ||
-            (maximum != null && maximum >= 0 && depth > maximum)) {
-          continue;
-        }
-      }
+      final min = script.minDepth;
+      final max = script.maxDepth;
+      final limit = (min: min != null && min >= -1 ? min : null, max: max != null && max >= 0 ? max : null);
+      // Stored display depths start at zero. A minimum of -1 or 0 alone
+      // cannot change which rules apply as their floors move.
+      if ((min != null && min > 0) || limit.max != null) depthLimits.add(limit);
+      if (!limit.allows(depth)) continue;
       if (!script._valid) {
         warn(script, index, 'invalid-script', '正则条目的已知字段类型不兼容，已跳过。');
         continue;
@@ -310,23 +355,12 @@ final class RegexEngine {
         if (isCancelled?.call() == true) {
           return finish(cancelled: true);
         }
-        final template = script.replaceString.replaceAll(_matchMacro, r'$0');
-        final references = <String>{};
-        var referenceBytes = 0;
-        for (final reference in _captureReference.allMatches(template)) {
-          final key = _referenceKey(reference);
-          if (!references.contains(key)) {
-            referenceBytes += regexUtf8Length(key) + 16;
-            if (referenceBytes > limits.maxCaptureBytes) {
-              throw const _DisplayLimit('capture-limit', '捕获引用描述超过内部传输上限。');
-            }
-            references.add(key);
-          }
-        }
+        final replacementPlan = script._replacement;
+        final referenceKeys = replacementPlan.referenceKeys(limits.maxCaptureBytes);
         final captures = await worker.findCaptures(
           pattern,
           result,
-          references: references,
+          references: referenceKeys,
           maxMatches: limits.maxReplacements - replacements,
         );
         if (isCancelled?.call() == true) {
@@ -339,6 +373,8 @@ final class RegexEngine {
         if (captures.code == 'literal-fallback') {
           warn(script, index, 'literal-fallback', captures.message!);
         }
+        // The worker already checked this unchanged text against maxOutputBytes.
+        if (captures.matches.isEmpty) continue;
         final output = _BoundedText(limits.maxOutputBytes);
         var previousEnd = 0;
         for (final match in captures.matches) {
@@ -352,14 +388,16 @@ final class RegexEngine {
           // Attempted replacements also count when a later macro/output check
           // fails. Effects already run remain in the detached display context.
           replacements++;
-          final replacement = _replaceDisplayTemplate(
-            script,
-            template,
-            (reference) => _captured(match, result, reference),
-            substitute,
-            characterOverride,
-            limits.maxOutputBytes,
-          );
+          final replacement = referenceKeys.isEmpty
+              ? replacementPlan.template
+              : _replaceDisplayTemplate(
+                  script,
+                  replacementPlan,
+                  (reference) => _captured(match, result, reference),
+                  substitute,
+                  characterOverride,
+                  limits.maxOutputBytes,
+                );
           output.add(substitute(replacement));
           previousEnd = match.end;
         }
@@ -435,7 +473,7 @@ final class RegexEngine {
     for (final match in matches) {
       if (trace != null) trace.replacements++;
       output.write(input.substring(previousEnd, match.start));
-      final template = script.replaceString.replaceAll(_matchMacro, r'$0');
+      final template = script._replacement.template;
       final replacement = _replaceTemplate(
         script,
         template,
@@ -601,7 +639,7 @@ String _replaceTemplate(
 // still run on the owner; their internal allocations are outside this worker.
 String _replaceDisplayTemplate(
   RegexScript script,
-  String template,
+  _RegexReplacement plan,
   Object? Function(Match) capture,
   RegexMacroExpansion substitute,
   String? characterOverride,
@@ -611,8 +649,8 @@ String _replaceDisplayTemplate(
   // when expanded. Permit its original size, but no extra capture growth past
   // the greater of that size and the output budget. The outer builder still
   // enforces the strict final-output limit after expansion.
-  final templateBytes = regexUtf8Length(template);
-  final output = _BoundedText(templateBytes > maximum ? templateBytes : maximum);
+  final template = plan.template;
+  final output = _BoundedText(plan.templateBytes > maximum ? plan.templateBytes : maximum);
   var offset = 0;
   for (final reference in _captureReference.allMatches(template)) {
     output.add(template.substring(offset, reference.start));

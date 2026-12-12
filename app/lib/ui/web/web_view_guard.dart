@@ -18,6 +18,7 @@
 
 import 'dart:async';
 
+import 'package:flutter/widgets.dart';
 import 'package:webview_flutter/webview_flutter.dart';
 
 import '../plugins/islands/island_platform.dart';
@@ -29,6 +30,8 @@ class WebViewGuard {
   final void Function(bool crashed) onGone;
 
   int? _id;
+  bool _paused = false;
+  bool _disposed = false;
   StreamSubscription<IslandPlatformEvent>? _events;
 
   IslandPlatform get _platform => IslandPlatform.instance;
@@ -55,6 +58,7 @@ class WebViewGuard {
       if (event is IslandRendererGone) onGone(event.crashed);
     });
     await _platform.attach(id, dark: dark, textZoom: textZoom);
+    if (_paused && !_disposed && _id == id) await _platform.pause(id);
   }
 
   Future<void> setDark(bool dark) async {
@@ -65,6 +69,20 @@ class WebViewGuard {
     if (_id case final id?) await _platform.setTextZoom(id, percent);
   }
 
+  /// Suspends the WebView's rendering and timers while hidden or covered.
+  Future<void> pause() async {
+    if (_disposed || _paused) return;
+    _paused = true;
+    if (_id case final id?) await _platform.pause(id);
+  }
+
+  /// Resumes a WebView suspended by [pause].
+  Future<void> resume() async {
+    if (_disposed || !_paused) return;
+    _paused = false;
+    if (_id case final id?) await _platform.resume(id);
+  }
+
   /// Destroys the WebView last attached; only once no WebViewWidget shows it.
   Future<void> destroy() async {
     final id = _id;
@@ -72,7 +90,18 @@ class WebViewGuard {
     if (id != null) await _platform.destroy(id);
   }
 
+  /// For a page going away: destroys [controller]'s WebView once the frame
+  /// that drops its WebViewWidget is done, rather than whenever the plugin's
+  /// finalizer gets to it. Also covers a WebView not attached yet.
+  static void release(WebViewController? controller) {
+    final id = controller == null ? null : identifierOf(controller);
+    if (id != null) WidgetsBinding.instance.addPostFrameCallback((_) => unawaited(IslandPlatform.instance.destroy(id)));
+  }
+
+  /// Stops listening; keeps the id so a [destroy] after the frame still finds
+  /// the WebView a renderer loss left behind.
   void dispose() {
+    _disposed = true;
     unawaited(_events?.cancel());
     _events = null;
   }

@@ -18,9 +18,10 @@ import '../state/chat_state.dart';
 import '../state/connection_state.dart';
 import '../state/hosts_state.dart';
 import '../state/notify_state.dart' show FlagController, appForegroundProvider, chatOnScreenProvider;
+import '../state/run_activity.dart';
 import '../state/run_pulse.dart';
 import '../state/session_attention_state.dart';
-import '../ui/chat/run_info.dart';
+import '../state/slim_mode_state.dart';
 import 'overlay_channel.dart' show petOverlayChannelProvider;
 import 'pet_mood.dart';
 import 'pet_overlay_actions.dart';
@@ -132,8 +133,10 @@ class UserPetsController extends AsyncNotifier<List<PetPack>> {
 
 final userPetsProvider = AsyncNotifierProvider<UserPetsController, List<PetPack>>(UserPetsController.new);
 
-/// The chosen pack; null for none (or while it loads, or when it is broken).
+/// The chosen pack; null for none (or while it loads, or when it is broken,
+/// or put away by 精简模式).
 final currentPetPackProvider = Provider<PetPack?>((ref) {
+  if (!ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.pets)))) return null;
   final id = ref.watch(petPrefsProvider.select((p) => p.packId));
   if (id == noPetId) return null;
   return ref.watch(petPackProvider(id)).value;
@@ -284,6 +287,11 @@ final petInteractionProvider = NotifierProvider<PetInteractionController, DateTi
 
 // ── What runs where ──────────────────────────────────────────────────────────
 
+// Lineage and titles need none of the raw row or its inbox projections.
+typedef _Lineage = ({String? title, bool isSubagent, String? parentSessionId});
+
+_Lineage _lineage(SessionSummary s) => (title: s.title, isSubagent: s.isSubagent, parentSessionId: s.parentSessionId);
+
 /// Running conversations and subagents of one host, from its `$events`
 /// (status edges) and `session/list` (lineage).
 class _HostRuns {
@@ -297,7 +305,7 @@ class _HostRuns {
   final DateTime Function() clock;
   final void Function() onChange;
   late final StreamSubscription<HostEvent> _sub;
-  final Map<String, SessionSummary> _info = {};
+  final Map<String, _Lineage> _info = {};
   final Map<String, DateTime?> _running = {};
   bool _disposed = false;
   bool _listing = false;
@@ -351,7 +359,7 @@ class _HostRuns {
         onChange();
       case SessionAddedEvent(:final summary):
         if (_listing) _infoDuringList.add(summary.sessionId);
-        _info[summary.sessionId] = summary;
+        _info[summary.sessionId] = _lineage(summary);
       case SessionRemovedEvent(:final sessionId):
         if (_listing) {
           _statusDuringList.add(sessionId);
@@ -389,7 +397,9 @@ class _HostRuns {
       };
       _info
         ..clear()
-        ..addEntries(list.where((s) => !_infoDuringList.contains(s.sessionId)).map((s) => MapEntry(s.sessionId, s)))
+        ..addEntries(
+          list.where((s) => !_infoDuringList.contains(s.sessionId)).map((s) => MapEntry(s.sessionId, _lineage(s))),
+        )
         ..addAll(changedInfo);
       final was = {..._running};
       _running
@@ -524,15 +534,16 @@ class PetFocusController extends Notifier<PetFocus?> {
 
 final petFocusProvider = NotifierProvider<PetFocusController, PetFocus?>(PetFocusController.new);
 
-/// What the conversation [s] is doing, for the pet.
-PetFocus petFocusOf(HostRef host, String sessionId, ChatState s, {bool compacting = false}) {
+/// What the conversation [s] is doing, for the pet; [activity] is
+/// [runActivityOf] of [s].
+PetFocus petFocusOf(HostRef host, String sessionId, ChatState s, RunActivity? activity, {bool compacting = false}) {
   final approval = s.openApproval;
   final question = approval == null ? s.questions.firstOrNull : null;
   return PetFocus(
     host: host,
     sessionId: sessionId,
     title: s.title,
-    activity: petActivityOf(runActivityOf(s)?.kind),
+    activity: petActivityOf(activity?.kind),
     compacting: compacting,
     waitingKey: approval?.eventId ?? question?.eventId,
     waitingQuestion: question != null,

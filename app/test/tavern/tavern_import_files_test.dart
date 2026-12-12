@@ -33,6 +33,8 @@ final _preset = {
   ],
 };
 
+final _helperScript = {'type': 'script', 'id': 's1', 'name': '状态栏', 'enabled': true, 'content': 'x'};
+
 final _quickReplies = {
   'version': 2,
   'name': '常用',
@@ -73,8 +75,13 @@ class _Importing extends PreviewTavern {
   }
 }
 
-Future<ProviderContainer> _home(WidgetTester tester, PreviewTavern tavern, List<TavernChatFile> picked) async {
-  SharedPreferences.setMockInitialValues({});
+Future<ProviderContainer> _home(
+  WidgetTester tester,
+  PreviewTavern tavern,
+  List<TavernChatFile> picked, {
+  List<String> savedReplies = const [],
+}) async {
+  SharedPreferences.setMockInitialValues({TavernQuickReplies.key: savedReplies});
   tester.view.physicalSize = const Size(390, 844) * 2;
   tester.view.devicePixelRatio = 2;
   addTearDown(tester.view.reset);
@@ -148,6 +155,17 @@ void main() {
       TavernFileKind.regex,
     );
     expect(kind('qr.json', _quickReplies), TavernFileKind.quickReplies);
+    // 酒馆助手's scripts: one, a folder of them, or a list of either.
+    expect(kind('s.json', _helperScript), TavernFileKind.helperScripts);
+    final folder = {
+      'type': 'folder',
+      'id': 'f1',
+      'name': '工具',
+      'scripts': [_helperScript],
+    };
+    expect(kind('f.json', folder), TavernFileKind.helperScripts);
+    expect(kind('all.json', [folder, _helperScript]), TavernFileKind.helperScripts);
+    expect(kind('a.json', {'type': 'script', 'name': 'no code'}), TavernFileKind.unknown);
     expect(kind('a.json', _preset, bom: true), TavernFileKind.preset);
     expect(kind('a.json', {'hello': 1}), TavernFileKind.unknown);
     expect(kind('a.json', [1, 2]), TavernFileKind.unknown);
@@ -156,7 +174,19 @@ void main() {
     expect(tavernFileKindOf('c.jsonl', Uint8List(0)), TavernFileKind.chat);
     expect(tavernFileKindOf('notes.txt', Uint8List.fromList(utf8.encode('just words'))), TavernFileKind.unknown);
     // A PNG is a card only with a chara / ccv3 text chunk.
-    final png = Uint8List.fromList([0x89, ...'PNG'.codeUnits, 13, 10, 26, 10, 0, 0, 0, 9, ...'tEXtchara\u0000eyJ9'.codeUnits]);
+    final png = Uint8List.fromList([
+      0x89,
+      ...'PNG'.codeUnits,
+      13,
+      10,
+      26,
+      10,
+      0,
+      0,
+      0,
+      9,
+      ...'tEXtchara\u0000eyJ9'.codeUnits,
+    ]);
     expect(tavernFileKindOf('card.png', png), TavernFileKind.card);
     expect(
       tavernFileKindOf('photo.png', Uint8List.fromList([0x89, ...'PNG'.codeUnits, ...List.filled(20, 0)])),
@@ -172,6 +202,22 @@ void main() {
     expect(skipped, 1);
   });
 
+  test('chat import reads the first nonblank header and validates UTF-8 throughout', () {
+    final headers = [
+      '\ufeff\r\n\u3000\r\n{"character_name":"  阿青  "}',
+      '\r\n\t\n{"character_name":"阿青"}\r',
+      '{"character_name":"阿青"}\n{"mes":"another character_name"}',
+    ];
+    for (final header in headers) {
+      expect(tavernChatCharacterName(Uint8List.fromList(utf8.encode(header))), '阿青');
+    }
+    for (final invalid in ['\t\r\n', '[]\n{"character_name":"later"}', '{"character_name":3}']) {
+      expect(tavernChatCharacterName(Uint8List.fromList(utf8.encode(invalid))), isNull);
+    }
+    final invalidBody = Uint8List.fromList([...utf8.encode('{"character_name":"header"}\n'), 0xff]);
+    expect(tavernChatCharacterName(invalidBody), isNull);
+  });
+
   testWidgets('one preset from a file goes to the library, and its 体检 opens', (tester) async {
     final tavern = _Importing();
     await _home(tester, tavern, [_file('长篇小说.json', _preset)]);
@@ -183,17 +229,24 @@ void main() {
 
   testWidgets('several files at once each go where they belong', (tester) async {
     final tavern = _Importing();
-    final container = await _home(tester, tavern, [
-      _file('长篇小说.json', _preset),
-      _file('常用.json', _quickReplies),
-      _chat('林晚'),
-      _chat('不在书架上'),
-      TavernChatFile(fileName: 'notes.txt', bytes: Uint8List.fromList(utf8.encode('hello'))),
-    ]);
+    final container = await _home(
+      tester,
+      tavern,
+      [
+        _file('长篇小说.json', _preset),
+        _file('常用.json', _quickReplies),
+        _chat('林晚'),
+        _chat('不在书架上'),
+        _file('状态栏.json', _helperScript),
+        TavernChatFile(fileName: 'notes.txt', bytes: Uint8List.fromList(utf8.encode('hello'))),
+      ],
+      savedReplies: ['之前存的回复'],
+    );
     await _importFromFile(tester);
 
     expect((await tester.runAsync(() => tavern.watchPresets().first))!.map((p) => p.name), ['长篇小说']);
-    expect(container.read(tavernQuickRepliesProvider), ['我看了看四周。']);
+    expect((await tester.runAsync(tavern.listGlobalScripts))!.map((s) => s.name), ['状态栏']);
+    expect(container.read(tavernQuickRepliesProvider), ['之前存的回复', '我看了看四周。']);
     // The chat naming 林晚 went to her; the other found no one.
     expect(tavern.chats, [('sample-innkeeper', 'chat.jsonl')]);
     // Several files: no report page in the way.

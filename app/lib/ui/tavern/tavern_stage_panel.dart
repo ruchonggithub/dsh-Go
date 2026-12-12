@@ -1,5 +1,4 @@
-// 舞台: the chat's side panel (docs/design/roleplay-ui.md §2 layer 4, §8;
-// roleplay-agent.md §2–3; roleplay-roadmap.md §2). Four pages: 本局 (what
+// 舞台: the chat's side panel (docs/design/roleplay.md). Four pages: 本局 (what
 // this chat runs on and looks like, and where else to go from it), 状态 (the
 // card's state: relations, numbers, things, the time and place), 导演 (the
 // director's notes and next beat) and 本回合 (what went into this turn:
@@ -15,6 +14,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_backgrounds.dart';
 import '../../tavern/tavern_bookmarks.dart';
+import '../../tavern/tavern_card_scripts.dart' show tavernChatScriptsProvider;
 import '../../tavern/tavern_card_theme.dart';
 import '../../tavern/tavern_provider.dart';
 import '../../tavern/tavern_session_usage.dart';
@@ -56,6 +56,7 @@ class TavernStagePanel extends ConsumerStatefulWidget {
     this.turn,
     this.topInset = 0,
     this.characterId,
+    this.scriptsCharacterId,
     this.name = '',
     this.busy = false,
     this.onSuggest,
@@ -72,6 +73,9 @@ class TavernStagePanel extends ConsumerStatefulWidget {
 
   /// The chat's character, and the name the export and storybook go by.
   final String? characterId;
+
+  /// Whose card's scripts run on the canvas: none in a group.
+  final String? scriptsCharacterId;
   final String name;
 
   /// A reply is being written: the persona waits until it is done.
@@ -88,9 +92,18 @@ class TavernStagePanel extends ConsumerStatefulWidget {
   ConsumerState<TavernStagePanel> createState() => _TavernStagePanelState();
 }
 
-class _TavernStagePanelState extends ConsumerState<TavernStagePanel> {
+class _TavernStagePanelState extends ConsumerState<TavernStagePanel> with SingleTickerProviderStateMixin {
   /// 本局 first: what is used most.
   TavernStageTab _tab = TavernStageTab.session;
+
+  /// The tab switched to fades in.
+  late final _swap = TavernSwapFade(this);
+
+  @override
+  void dispose() {
+    _swap.dispose();
+    super.dispose();
+  }
 
   /// Read when 本回合 is first shown: a whole turn's prompt is large, and
   /// opening the panel should not wait on it.
@@ -130,52 +143,58 @@ class _TavernStagePanelState extends ConsumerState<TavernStagePanel> {
             PillSegment(TavernStageTab.turn, l10n.tavernStageTurn),
           ],
           selected: _tab,
-          onChanged: (tab) => setState(() => _tab = tab),
+          onChanged: (tab) {
+            setState(() => _tab = tab);
+            _swap.play(context);
+          },
         ),
         const SizedBox(height: 16),
-        switch (_tab) {
-          TavernStageTab.session => _Session(
-            key: const ValueKey('tavern-stage-session'),
-            usage: _usage,
-            chatId: widget.chatId,
-            characterId: widget.characterId,
-            name: widget.name,
-            busy: widget.busy,
-          ),
-          // The card's state (engine T17), or what an older card's macros saved.
-          TavernStageTab.state => _StateView(
-            key: const ValueKey('tavern-stage-state-view'),
-            chatId: widget.chatId,
-            turn: widget.turn,
-            onChanged: widget.onStateChanged,
-          ),
-          TavernStageTab.director => _DirectorView(
-            key: const ValueKey('tavern-stage-director-view'),
-            chatId: widget.chatId,
-            onSuggest: widget.onSuggest,
-          ),
-          TavernStageTab.turn => FutureBuilder<TavernTurnInspection?>(
-            future: _record ??= _read(),
-            builder: (context, snapshot) {
-              if (snapshot.connectionState != ConnectionState.done) {
-                return const Padding(
-                  padding: EdgeInsets.all(32),
-                  child: Center(child: QuietSpinner()),
-                );
-              }
-              final record = snapshot.data;
-              if (snapshot.hasError || record == null) {
-                return _Waiting(
-                  key: const ValueKey('tavern-stage-turn-none'),
-                  icon: AppIcons.code,
-                  title: l10n.tavernStageTurnNone,
-                  message: l10n.tavernInspectNoneMessage,
-                );
-              }
-              return _ThisTurn(chatId: widget.chatId, record: record);
-            },
-          ),
-        },
+        FadeTransition(
+          opacity: _swap.opacity,
+          child: switch (_tab) {
+            TavernStageTab.session => _Session(
+              key: const ValueKey('tavern-stage-session'),
+              usage: _usage,
+              chatId: widget.chatId,
+              characterId: widget.characterId,
+              scriptsCharacterId: widget.scriptsCharacterId,
+              name: widget.name,
+              busy: widget.busy,
+            ),
+            // The card's state, or what an older card's macros saved.
+            TavernStageTab.state => _StateView(
+              key: const ValueKey('tavern-stage-state-view'),
+              chatId: widget.chatId,
+              turn: widget.turn,
+              onChanged: widget.onStateChanged,
+            ),
+            TavernStageTab.director => _DirectorView(
+              key: const ValueKey('tavern-stage-director-view'),
+              chatId: widget.chatId,
+              onSuggest: widget.onSuggest,
+            ),
+            TavernStageTab.turn => FutureBuilder<TavernTurnInspection?>(
+              future: _record ??= _read(),
+              builder: (context, snapshot) {
+                if (snapshot.connectionState != ConnectionState.done) {
+                  return const Padding(
+                    padding: EdgeInsets.all(32),
+                    child: Center(child: QuietSpinner()),
+                  );
+                }
+                final record = snapshot.data;
+                if (snapshot.hasError || record == null) {
+                  return _Waiting(
+                    key: const ValueKey('tavern-stage-turn-none'),
+                    title: l10n.tavernStageTurnNone,
+                    message: l10n.tavernInspectNoneMessage,
+                  );
+                }
+                return _ThisTurn(chatId: widget.chatId, record: record);
+              },
+            ),
+          },
+        ),
       ],
     );
   }
@@ -188,6 +207,7 @@ class _Session extends ConsumerWidget {
     required this.usage,
     required this.chatId,
     required this.characterId,
+    required this.scriptsCharacterId,
     required this.name,
     required this.busy,
   });
@@ -195,6 +215,7 @@ class _Session extends ConsumerWidget {
   final Future<TavernSessionUsage> usage;
   final String chatId;
   final String? characterId;
+  final String? scriptsCharacterId;
   final String name;
   final bool busy;
 
@@ -287,6 +308,16 @@ class _Session extends ConsumerWidget {
                 ),
               ),
             ),
+            if (ref.watch(tavernChatScriptsProvider((chatId, scriptsCharacterId))).value case final chosen?
+                when chosen.scripts.isNotEmpty || chosen.issues.isNotEmpty)
+              SettingsTile(
+                key: const ValueKey('tavern-chat-scripts'),
+                icon: AppIcons.code,
+                tinted: false,
+                title: l10n.tavernChatScripts,
+                value: Text(l10n.tavernScriptCount(chosen.scripts.length)),
+                onTap: () => unawaited(_showChatScripts(context, chosen)),
+              ),
           ],
         ),
         SettingsSection(
@@ -387,7 +418,7 @@ class _Session extends ConsumerWidget {
             ),
             SettingsTile(
               key: const ValueKey('tavern-chat-storybook'),
-              icon: AppIcons.bookmark,
+              icon: AppIcons.tavern,
               tinted: false,
               title: l10n.tavernStorybookMenu,
               onTap: () => open(
@@ -425,11 +456,64 @@ Future<void> chooseTavernBackground(BuildContext context, WidgetRef ref, String 
   if (text != null) messenger?.showBriefNotice(text);
 }
 
-/// 状态 (engine T17): the card's state as of the current message, or, for a
-/// card without one, what its macros saved. Each top-level value is a row;
-/// what changed this turn carries a mark (「+5」), what the card keeps from the
-/// model is folded like a spoiler, and a tap shows one whole and lets it be
-/// changed (docs/design/roleplay-ui.md §8).
+/// 状态: the card's state as of the current message, or, for a card without
+/// one, what its macros saved. Each top-level value is a row; what changed this
+/// turn carries a mark (「+5」), what the card keeps from the model is folded
+/// like a spoiler, and a tap shows one whole and lets it be changed
+/// (docs/design/roleplay.md).
+/// The scripts [chosen] runs, in order, each with where it comes from; and
+/// what the engine passed over, as it says it.
+Future<void> _showChatScripts(BuildContext context, TavernChatScripts chosen) => showAppSheet<void>(
+  context,
+  builder: (sheet) {
+    final l10n = sheet.l10n;
+    return SafeArea(
+      top: false,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          SheetTitleBar(l10n.tavernChatScripts),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(SheetTitleBar.inset + 12, 0, SheetTitleBar.inset + 12, 6),
+            child: Text(
+              l10n.tavernChatScriptsNote,
+              style: Theme.of(sheet).textTheme.bodySmall?.copyWith(color: DshColors.of(sheet).textTertiary),
+            ),
+          ),
+          Flexible(
+            child: SingleChildScrollView(
+              child: SheetGroup(
+                margin: const EdgeInsets.fromLTRB(16, 6, 16, 12),
+                children: [
+                  for (final s in chosen.scripts)
+                    SettingsTile(
+                      tinted: false,
+                      title: s.name.isEmpty ? l10n.tavernScriptUnnamed : s.name,
+                      value: Text(switch (s.owner.kind) {
+                        TavernScriptOwnerKind.global => l10n.tavernScriptSourceGlobal,
+                        TavernScriptOwnerKind.preset => l10n.tavernScriptSourcePreset,
+                        TavernScriptOwnerKind.character => l10n.tavernScriptSourceCard,
+                      }),
+                    ),
+                  if (chosen.issues.isNotEmpty)
+                    SettingsTile(
+                      key: const ValueKey('tavern-chat-scripts-skipped'),
+                      icon: AppIcons.error,
+                      tinted: false,
+                      title: l10n.tavernChatScriptsSkipped(chosen.issues.length),
+                      subtitle: chosen.issues.map((i) => i.message).join('\n'),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  },
+);
+
 class _StateView extends ConsumerStatefulWidget {
   const _StateView({super.key, required this.chatId, required this.turn, this.onChanged});
 
@@ -465,19 +549,30 @@ class _StateViewState extends ConsumerState<_StateView> {
   static String _line(Object? value, [TavernStateShow? show]) =>
       show == TavernStateShow.line ? tavernStateLine(value) : tavernStateText(value);
 
-  /// What changed at or under [path] in this message: a number's difference,
-  /// or that it changed.
-  static String? _mark(TavernStateSnapshot state, String path, L10n l10n) {
-    final hits = [
-      for (final change in state.changes)
-        if (change['path'] case final String at when at == path || at.startsWith('$path/') || path.isEmpty) change,
-    ];
-    if (hits.isEmpty) return null;
-    if (hits.length == 1 &&
-        hits.single['path'] == path &&
-        hits.single['oldExists'] == true &&
-        hits.single['newExists'] == true) {
-      if ((hits.single['old'], hits.single['new']) case (final num old, final num now) when now != old) {
+  /// What changed at or under each JSON Pointer. An exact, single change keeps
+  /// its values for a numeric delta. Ancestors and repeated hits use the
+  /// generic marker. A previously visited path already has all its ancestors.
+  static Map<String, Map<String, Object?>> _changesByPath(List<Map<String, Object?>> changes) {
+    final byPath = <String, Map<String, Object?>>{};
+    for (final change in changes) {
+      final path = change['path'];
+      if (path is! String) continue;
+      var at = path;
+      while (true) {
+        final previous = byPath[at];
+        byPath[at] = at == path && previous == null ? change : const {};
+        if (previous != null || at.isEmpty) break;
+        final slash = at.lastIndexOf('/');
+        at = slash < 0 ? '' : at.substring(0, slash);
+      }
+    }
+    return byPath;
+  }
+
+  static String? _mark(Map<String, Object?>? hit, L10n l10n) {
+    if (hit == null) return null;
+    if (hit['oldExists'] == true && hit['newExists'] == true) {
+      if ((hit['old'], hit['new']) case (final num old, final num now) when now != old) {
         final delta = now - old;
         final shown = delta == delta.roundToDouble() ? delta.round().abs().toString() : delta.abs().toString();
         return delta > 0 ? '+$shown' : '−$shown';
@@ -614,41 +709,28 @@ class _StateViewState extends ConsumerState<_StateView> {
       (value is Map<String, Object?> && value.isNotEmpty) ||
       (value is List<Object?> && value.isNotEmpty && !value.every((item) => item is String));
 
-  /// The rows under [value] at [path], opened ones' children after them; with
-  /// [all], every row regardless, for 搜. One the card's [schema] says how to
-  /// draw is drawn whole on its row, never opened.
-  static void _walk(
-    List<_StateRow> rows,
+  /// A branch follows its row when [open] allows it. With no filter, search
+  /// reaches every row, stopping at fields the card shows as a whole.
+  static Iterable<_StateRow> _walk(
     String title,
     String trail,
     String path,
     Object? value,
     int depth, {
     required Object? schema,
-    required bool Function(String path) open,
-    required bool all,
-  }) {
+    bool Function(String path)? open,
+  }) sync* {
     final show = tavernStateShow(schema, path, value);
-    rows.add((title: title, trail: trail, path: path, value: value, depth: depth, show: show));
-    if (show != null || !_branch(value) || !(all || open(path))) return;
+    yield (title: title, trail: trail, path: path, value: value, depth: depth, show: show);
+    if (show != null || (open != null && !open(path)) || !_branch(value)) return;
     switch (value) {
       case final Map<String, Object?> map:
         for (final key in map.keys) {
-          _walk(
-            rows,
-            key,
-            '$trail › $key',
-            '$path${_pointer(key)}',
-            map[key],
-            depth + 1,
-            schema: schema,
-            open: open,
-            all: all,
-          );
+          yield* _walk(key, '$trail › $key', '$path${_pointer(key)}', map[key], depth + 1, schema: schema, open: open);
         }
       case final List<Object?> list:
         for (var i = 0; i < list.length; i++) {
-          _walk(rows, '[$i]', '$trail › [$i]', '$path/$i', list[i], depth + 1, schema: schema, open: open, all: all);
+          yield* _walk('[$i]', '$trail › [$i]', '$path/$i', list[i], depth + 1, schema: schema, open: open);
         }
     }
   }
@@ -679,40 +761,34 @@ class _StateViewState extends ConsumerState<_StateView> {
         if (state == null || (top.isEmpty && issues.isEmpty)) {
           return _Waiting(
             key: const ValueKey('tavern-stage-state'),
-            icon: AppIcons.chart,
             title: l10n.tavernStageStateEmpty,
             message: l10n.tavernStageStateNote,
           );
         }
         // How the card asks its fields to be drawn; a card without state has none.
         final schema = state.legacy ? null : state.schema;
-        // Every row, for 搜 and to know whether there are enough to search.
-        final every = <_StateRow>[];
-        for (final (title, path, value) in top) {
-          _walk(every, title, title, path, value, 0, schema: schema, open: (_) => true, all: true);
+        Iterable<_StateRow> walk([bool Function(String path)? open]) sync* {
+          for (final (title, path, value) in top) {
+            yield* _walk(title, title, path, value, 0, schema: schema, open: open);
+          }
         }
+
+        const searchThreshold = 8;
         final query = _query.trim().toLowerCase();
         final rows = <_StateRow>[];
+        final bool searchable;
         if (query.isEmpty) {
-          for (final (title, path, value) in top) {
-            _walk(
-              rows,
-              title,
-              title,
-              path,
-              value,
-              0,
-              schema: schema,
-              open: (path) => _expanded.contains(path) && !_hidden(state, path),
-              all: false,
-            );
-          }
+          rows.addAll(walk((path) => _expanded.contains(path) && !_hidden(state, path)));
+          searchable = rows.length >= searchThreshold || walk().skip(searchThreshold - 1).isNotEmpty;
         } else {
           // Flat: each match by its whole path; a spoiler matches by name only.
-          for (final row in every) {
-            final shown = _hidden(state, row.path) ? '' : _line(row.value, row.show);
+          var total = 0;
+          for (final row in walk()) {
+            total++;
             if (row.trail.toLowerCase().contains(query) ||
-                ((row.show != null || !_branch(row.value)) && shown.toLowerCase().contains(query))) {
+                ((row.show != null || !_branch(row.value)) &&
+                    !_hidden(state, row.path) &&
+                    _line(row.value, row.show).toLowerCase().contains(query))) {
               rows.add((
                 title: row.trail,
                 trail: row.trail,
@@ -723,12 +799,14 @@ class _StateViewState extends ConsumerState<_StateView> {
               ));
             }
           }
+          searchable = total >= searchThreshold;
         }
+        late final changes = _changesByPath(state.changes);
         final quiet = theme.textTheme.bodyMedium?.copyWith(color: theme.colorScheme.onSurface.withValues(alpha: 0.72));
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-            if (every.length >= 8) ...[
+            if (searchable) ...[
               SearchCapsule(
                 key: const ValueKey('tavern-state-search'),
                 controller: _search,
@@ -858,7 +936,7 @@ class _StateViewState extends ConsumerState<_StateView> {
                                     style: theme.textTheme.bodyMedium?.copyWith(fontWeight: FontWeight.w600),
                                   ),
                                 ),
-                                if (_mark(state, row.path, l10n) case final mark?) ...[
+                                if (_mark(changes[row.path], l10n) case final mark?) ...[
                                   const SizedBox(width: 6),
                                   // Fades in as the turn brings it; a new
                                   // change fades in afresh.
@@ -898,7 +976,7 @@ class _StateViewState extends ConsumerState<_StateView> {
             if (issues.isNotEmpty)
               Padding(
                 key: const ValueKey('tavern-state-issues'),
-                padding: const EdgeInsets.fromLTRB(SettingsMetrics.inset, 10, SettingsMetrics.inset, 0),
+                padding: const EdgeInsets.fromLTRB(8, 10, 8, 0),
                 child: Text(
                   issues.join('\n'),
                   style: theme.textTheme.bodySmall?.copyWith(color: dsh.danger, height: 1.5),
@@ -1070,8 +1148,7 @@ class _StateEntries extends StatelessWidget {
   }
 }
 
-/// 导演 (engine T18; docs/design/roleplay-agent.md §3): the director's latest
-/// word on this chat, followed live. Its beat for the next turn, three things
+/// 导演 (docs/design/roleplay.md): the director's latest word on this chat, followed live. Its beat for the next turn, three things
 /// you might do (a tap puts one in the box, never sends it), and its notes,
 /// folded as spoilers. It runs on its own every few turns once turned on for
 /// this chat, or once now on asking; either is one more model request.
@@ -1172,7 +1249,6 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
           ? const SizedBox.shrink()
           : _Waiting(
               key: const ValueKey('tavern-stage-director'),
-              icon: AppIcons.error,
               title: l10n.tavernStageDirectorEmpty,
               message: '$_error',
             );
@@ -1194,7 +1270,7 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
           children: [
             SettingsSwitchTile(
               key: const ValueKey('tavern-director-auto'),
-              icon: AppIcons.lorebook,
+              icon: AppIcons.tip,
               tinted: false,
               title: l10n.tavernDirectorAuto,
               value: _auto ?? shown.automaticEnabled,
@@ -1215,7 +1291,7 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
         if (failed != null)
           Padding(
             key: const ValueKey('tavern-director-failed'),
-            padding: const EdgeInsets.only(bottom: 12),
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
             child: Text(
               l10n.tavernDirectorFailed(failed.failure ?? ''),
               style: theme.textTheme.bodySmall?.copyWith(color: dsh.danger, height: 1.5),
@@ -1224,7 +1300,6 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
         if (success == null)
           _Waiting(
             key: const ValueKey('tavern-stage-director'),
-            icon: AppIcons.lorebook,
             title: l10n.tavernStageDirectorEmpty,
             message: l10n.tavernStageDirectorNote,
           )
@@ -1233,7 +1308,7 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
           if (shown.stale)
             Padding(
               key: const ValueKey('tavern-director-stale'),
-              padding: const EdgeInsets.only(bottom: 12),
+              padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
               child: Text(l10n.tavernDirectorStale, style: quiet),
             ),
           if ((success.beat ?? '').trim().isNotEmpty) ...[
@@ -1314,7 +1389,7 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
         if (issues.isNotEmpty)
           Padding(
             key: const ValueKey('tavern-director-issues'),
-            padding: const EdgeInsets.only(top: 12),
+            padding: const EdgeInsets.fromLTRB(8, 12, 8, 0),
             child: Text(issues.join('\n'), style: theme.textTheme.bodySmall?.copyWith(color: dsh.danger, height: 1.5)),
           ),
       ],
@@ -1324,9 +1399,8 @@ class _DirectorViewState extends ConsumerState<_DirectorView> {
 
 /// A page whose contents the engine doesn't give yet: what will be here.
 class _Waiting extends StatelessWidget {
-  const _Waiting({super.key, required this.icon, required this.title, required this.message});
+  const _Waiting({super.key, required this.title, required this.message});
 
-  final IconData icon;
   final String title;
   final String message;
 
@@ -1334,13 +1408,12 @@ class _Waiting extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final dsh = DshColors.of(context);
+    // On the sections' titles' edge, words only.
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 12),
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(icon, size: 24, color: dsh.textTertiary),
-          const SizedBox(height: 10),
           Text(title, style: theme.textTheme.titleSmall),
           const SizedBox(height: 6),
           Text(message, style: theme.textTheme.bodySmall?.copyWith(color: dsh.textTertiary, height: 1.5)),
@@ -1369,10 +1442,13 @@ class _ThisTurn extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (usage == null)
-          Text(
-            l10n.tavernInspectNoUsage,
-            key: const ValueKey('tavern-stage-no-usage'),
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              l10n.tavernInspectNoUsage,
+              key: const ValueKey('tavern-stage-no-usage'),
+              style: Theme.of(context).textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary),
+            ),
           )
         else
           Row(
@@ -1417,7 +1493,6 @@ class _ThisTurn extends StatelessWidget {
   }
 }
 
-/// One number, under what it is.
 /// 本局用量: what the current line's replies took, added up.
 class _SessionUsageView extends StatelessWidget {
   const _SessionUsageView({required this.usage});
@@ -1430,6 +1505,10 @@ class _SessionUsageView extends StatelessWidget {
     final theme = Theme.of(context);
     final quiet = theme.textTheme.bodySmall?.copyWith(color: DshColors.of(context).textTertiary);
     final zh = Localizations.localeOf(context).languageCode == 'zh';
+    // Nothing reported yet: no section to say so.
+    if (usage.replies == 0) return const SizedBox.shrink();
+    // The lines under the figures, on the sections' titles' edge.
+    Widget line(Widget text) => Padding(padding: const EdgeInsets.fromLTRB(8, 4, 8, 0), child: text);
     return Padding(
       key: const ValueKey('tavern-session-usage'),
       padding: const EdgeInsets.only(bottom: 16),
@@ -1444,49 +1523,35 @@ class _SessionUsageView extends StatelessWidget {
               child: Text(l10n.tavernSessionUsage, style: SettingsSection.titleStyle(context)),
             ),
           ),
-          if (usage.replies == 0)
-            Padding(
-              padding: const EdgeInsets.only(left: 8),
-              child: Text(l10n.tavernSessionUsageNone, style: quiet),
-            )
-          else ...[
-            Row(
-              children: [
-                TavernFigure(
-                  label: l10n.tavernStageTokensIn,
-                  value: tavernTokenCount(usage.prompt, zh: zh),
-                ),
-                const SizedBox(width: 8),
-                TavernFigure(
-                  label: l10n.tavernStageCache,
-                  value: usage.prompt == 0 ? '—' : '${(100 * usage.cacheHit / usage.prompt).round()}%',
-                ),
-                const SizedBox(width: 8),
-                TavernFigure(
-                  label: l10n.tavernStageTokensOut,
-                  value: tavernTokenCount(usage.completion, zh: zh),
-                ),
-              ],
-            ),
-            if (usage.replies > usage.unpriced)
-              Padding(
-                padding: const EdgeInsets.only(left: 8, top: 8),
-                child: Text(
-                  key: const ValueKey('tavern-session-cost'),
-                  l10n.tavernSessionUsageCost('US\$${tavernUsd(usage.cost)}'),
-                  style: theme.textTheme.bodySmall,
-                ),
+          Row(
+            children: [
+              TavernFigure(
+                label: l10n.tavernStageTokensIn,
+                value: tavernTokenCount(usage.prompt, zh: zh),
               ),
-            if (usage.unpriced > 0)
-              Padding(
-                padding: const EdgeInsets.only(left: 8, top: 4),
-                child: Text(l10n.tavernSessionUsageUnpriced(usage.unpriced), style: quiet),
+              const SizedBox(width: 8),
+              TavernFigure(
+                label: l10n.tavernStageCache,
+                value: usage.prompt == 0 ? '—' : '${(100 * usage.cacheHit / usage.prompt).round()}%',
               ),
-            Padding(
-              padding: const EdgeInsets.only(left: 8, top: 6),
-              child: Text(l10n.tavernSessionUsageNote(usage.replies), style: quiet),
+              const SizedBox(width: 8),
+              TavernFigure(
+                label: l10n.tavernStageTokensOut,
+                value: tavernTokenCount(usage.completion, zh: zh),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          if (usage.replies > usage.unpriced)
+            line(
+              Text(
+                key: const ValueKey('tavern-session-cost'),
+                l10n.tavernStageCost('US\$${tavernUsd(usage.cost)}'),
+                style: theme.textTheme.bodySmall,
+              ),
             ),
-          ],
+          if (usage.unpriced > 0) line(Text(l10n.tavernSessionUsageUnpriced(usage.unpriced), style: quiet)),
+          line(Text(l10n.tavernSessionUsageNote(usage.replies), style: quiet)),
         ],
       ),
     );

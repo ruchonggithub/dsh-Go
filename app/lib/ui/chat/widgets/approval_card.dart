@@ -6,10 +6,11 @@
 
 import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
+import '../../../feel/feel.dart';
 import '../../../l10n/host_text.dart';
 import '../../../l10n/l10n.dart';
+import '../../common/fluid_bits.dart';
 import '../../common/risk_notice.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
@@ -39,13 +40,21 @@ typedef ApprovalAllowAll = Future<void> Function(ApprovalRequest request);
 /// └──────────────────────────────────┘
 /// ```
 class ApprovalCard extends StatefulWidget {
-  const ApprovalCard({super.key, required this.request, required this.onRespond, this.onAllowAll, this.view});
+  const ApprovalCard({
+    super.key,
+    required this.request,
+    required this.onRespond,
+    this.onAllowAll,
+    this.view,
+    this.onRiskRouteChanged,
+  });
 
   final ApprovalRequest request;
   final ApprovalResponder onRespond;
 
   /// null 时不显示"本对话都允许"。
   final ApprovalAllowAll? onAllowAll;
+  final ValueChanged<ModalRoute<Object?>>? onRiskRouteChanged;
 
   /// 对应的工具调用(有的话用它的命令 / 路径做正文)。
   final ToolView? view;
@@ -59,7 +68,7 @@ class _ApprovalCardState extends State<ApprovalCard> {
 
   Future<void> _respond(ApprovalDecision decision) async {
     if (_busy != null) return;
-    HapticFeedback.selectionClick();
+    Feel.tap();
     setState(() => _busy = decision);
     await widget.onRespond(widget.request, decision);
     // 成功时卡片会随 HostRequestCancelled 消失;失败时恢复可点。
@@ -69,9 +78,11 @@ class _ApprovalCardState extends State<ApprovalCard> {
   Future<void> _allowAll() async {
     final allowAll = widget.onAllowAll;
     if (_busy != null || allowAll == null) return;
-    HapticFeedback.selectionClick();
+    Feel.tap();
     // The whole conversation stops asking: said once, then trusted.
-    if (!await confirmRisk(context, RiskNotices.allowForChat) || !mounted) return;
+    if (!await confirmRisk(context, RiskNotices.allowForChat, onRouteChanged: widget.onRiskRouteChanged) || !mounted) {
+      return;
+    }
     setState(() => _busy = ApprovalDecision.allowOnce);
     await allowAll(widget.request);
     if (mounted) setState(() => _busy = null);
@@ -195,14 +206,21 @@ class _CommandWell extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final dsh = DshColors.of(context);
+    final guardedWallpaper = DshSurfaces.maybeOf(context)?.wallpaperGuarded ?? false;
+    final dark = theme.brightness == Brightness.dark;
     final style = AppType.mono(color: dsh.codeWellFg);
     return DecoratedBox(
       decoration: ShapeDecoration(
-        color: dsh.codeWellBg,
+        color: guardedWallpaper ? colors.onSurface.withValues(alpha: 0.045) : dsh.codeWellBg,
         shape: RoundedSuperellipseBorder(
           borderRadius: AppShape.radiusSm,
-          side: BorderSide(color: dsh.codeWellBorder, width: 0.5),
+          side: BorderSide(
+            color: guardedWallpaper ? colors.onSurface.withValues(alpha: dark ? 0.12 : 0.10) : dsh.codeWellBorder,
+            width: 0.5,
+          ),
         ),
       ),
       child: ConstrainedBox(
@@ -246,11 +264,13 @@ class _BusySwap extends StatelessWidget {
     return AnimatedSwitcher(
       duration: AppMotion.of(context, AppMotion.quick),
       child: busy
-          ? SizedBox.square(
-              key: const ValueKey('busy'),
-              dimension: 16,
-              child: CircularProgressIndicator(strokeWidth: 2, color: color),
-            )
+          ? AppMotion.fluid(context)
+                ? QuietArc(key: const ValueKey('busy'), size: 16, color: color ?? Theme.of(context).colorScheme.primary)
+                : SizedBox.square(
+                    key: const ValueKey('busy'),
+                    dimension: 16,
+                    child: CircularProgressIndicator(strokeWidth: 2, color: color),
+                  )
           : KeyedSubtree(key: const ValueKey('idle'), child: child),
     );
   }

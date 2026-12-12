@@ -24,6 +24,9 @@ import 'sessions_state.dart';
 /// One Host content hit: the session and a plain-text excerpt around the match.
 typedef ContentHit = ({String sessionId, String snippet});
 
+typedef _ContentPage = ({List<ContentHit> items, bool hasMore});
+const _contentPageLimit = 20;
+
 /// A half-open UTF-16 range `[start, end)` in the original text.
 typedef MatchRange = ({int start, int end});
 
@@ -182,6 +185,8 @@ class SessionSearchResults {
   int get length => active.length + archived.length;
 }
 
+String _foldTitle(String? title, String? cwd) => foldForSearch('${title?.trim() ?? ''}\n${folderLabel(cwd) ?? ''}');
+
 /// Merges local title (and folder) matches of [query] with the Host's content
 /// [hits]. [sessions] are the visible ones and [archived] the archived ones;
 /// [hits] only count when [contentQuery] is the same search as [query], and a
@@ -192,13 +197,14 @@ SessionSearchResults deriveSessionSearchResults({
   List<SessionSummary> archived = const [],
   String contentQuery = '',
   List<ContentHit> hits = const [],
+  String Function(String?, String?) foldTitle = _foldTitle,
 }) {
   final terms = searchTerms(query);
   if (terms.isEmpty) return SessionSearchResults.empty;
-  final folders = {
-    for (final s in [...sessions, ...archived]) folderLabel(s.cwd),
-  };
-  final showFolders = folders.length > 1;
+  final all = sessions.followedBy(archived);
+  final firstCwd = all.firstOrNull?.cwd;
+  final firstLabel = folderLabel(firstCwd);
+  final showFolders = all.any((s) => s.cwd != firstCwd && folderLabel(s.cwd) != firstLabel);
   final snippets = <String, String>{};
   if (hits.isNotEmpty && sameSearchQuery(contentQuery, query)) {
     for (final hit in hits) {
@@ -207,12 +213,9 @@ SessionSearchResults deriveSessionSearchResults({
   }
 
   List<SessionSearchResult> section(List<SessionSummary> members, bool isArchived) {
-    final byId = {for (final s in members) s.sessionId: s};
     final local = <SessionSummary>[];
     for (final s in members) {
-      final title = s.title?.trim() ?? '';
-      final folder = showFolders ? folderLabel(s.cwd) ?? '' : '';
-      final haystack = foldForSearch('$title\n$folder');
+      final haystack = foldTitle(s.title, showFolders ? s.cwd : null);
       if (terms.every(haystack.contains)) local.add(s);
     }
     local.sort((a, b) {
@@ -223,6 +226,8 @@ SessionSearchResults deriveSessionSearchResults({
       for (final s in local)
         SessionSearchResult(session: s, archived: isArchived, byTitle: true, snippet: snippets[s.sessionId]),
     ];
+    if (snippets.isEmpty) return results;
+    final byId = {for (final s in members) s.sessionId: s};
     final included = {for (final s in local) s.sessionId};
     for (final MapEntry(key: id, value: snippet) in snippets.entries) {
       final s = byId[id];
@@ -506,7 +511,7 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
   String query,
   Iterable<SessionSummary> sessions,
   Map<String, SessionSearchCorpusEntry> corpus, {
-  int limit = 20,
+  int limit = _contentPageLimit,
 }) {
   final rawTerms = [
     for (final term in foldForSearch(query).split(RegExp(r'\s+')))
@@ -591,7 +596,7 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
     return (text: bestText, occurrences: bestOccurrences);
   }
 
-  final hits = <({SessionSummary session, int tier, int occurrences, int length, String snippet})>[];
+  final hits = <({SessionSummary session, int tier, int occurrences, int length, String text})>[];
   for (final session in sessions) {
     if (session.blank || session.isSubagent) continue;
     final entry = corpus[session.sessionId];
@@ -604,19 +609,19 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
         tier: 0,
         occurrences: singleUser.occurrences,
         length: singleUser.text.length,
-        snippet: buildSearchSnippet(singleUser.text, distinctTerms),
+        text: singleUser.text,
       ));
       continue;
     }
 
-    final multiUser = bestCombinedMatch(entry.userMessages);
+    final multiUser = rawTerms.length > 1 ? bestCombinedMatch(entry.userMessages) : null;
     if (multiUser != null) {
       hits.add((
         session: session,
         tier: 1,
         occurrences: multiUser.occurrences,
         length: multiUser.text.length,
-        snippet: buildSearchSnippet(multiUser.text, distinctTerms),
+        text: multiUser.text,
       ));
       continue;
     }
@@ -628,11 +633,12 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
         tier: 2,
         occurrences: singleAssistant.occurrences,
         length: singleAssistant.text.length,
-        snippet: buildSearchSnippet(singleAssistant.text, distinctTerms),
+        text: singleAssistant.text,
       ));
       continue;
     }
 
+    if (rawTerms.length == 1) continue;
     final combinedAll = bestCombinedMatch([...entry.userMessages, ...entry.assistantPreviews]);
     if (combinedAll != null) {
       hits.add((
@@ -640,7 +646,7 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
         tier: 2,
         occurrences: combinedAll.occurrences,
         length: combinedAll.text.length,
-        snippet: buildSearchSnippet(combinedAll.text, distinctTerms),
+        text: combinedAll.text,
       ));
     }
   }
@@ -659,7 +665,10 @@ bool _isLowSurrogate(int unit) => unit >= 0xDC00 && unit <= 0xDFFF;
 
   final hasMore = hits.length > limit;
   return (
-    items: [for (final hit in hits.take(limit)) (sessionId: hit.session.sessionId, snippet: hit.snippet)],
+    items: [
+      for (final hit in hits.take(limit))
+        (sessionId: hit.session.sessionId, snippet: buildSearchSnippet(hit.text, distinctTerms)),
+    ],
     hasMore: hasMore,
   );
 }
@@ -675,6 +684,7 @@ class HostContentSearch implements SessionContentSearch {
   final DshClient client;
   final FallbackContentSearch? fallbackSearch;
 
+  static final _han = RegExp(r'\p{Script=Han}', unicode: true);
   static final _unsupported = Expando<bool>('sessionContentSearchUnsupported');
   static final _rpcUnsupported = Expando<bool>('sessionSearchRpcUnsupported');
 
@@ -686,11 +696,14 @@ class HostContentSearch implements SessionContentSearch {
   void markUnsupported() => _unsupported[client] = true;
 
   @override
-  Future<({List<ContentHit> items, bool hasMore})> search(String query) async {
+  Future<({List<ContentHit> items, bool hasMore})> search(String query) => _search(query);
+
+  Future<_ContentPage> _search(String query, {bool Function(_ContentPage)? acceptHostPage}) async {
     final rpcDisabled = _rpcUnsupported[client] == true || !client.supportsEndpoint('session/search');
     if (!rpcDisabled) {
+      final _ContentPage page;
       try {
-        return await client.searchSessionsPage(query);
+        page = await client.searchSessionsPage(query);
       } catch (error) {
         if (!isContentSearchUnsupported(error)) rethrow;
         _rpcUnsupported[client] = true;
@@ -698,6 +711,28 @@ class HostContentSearch implements SessionContentSearch {
         if (fallback != null) return fallback;
         rethrow;
       }
+      final supplement = fallbackSearch;
+      if (supplement == null || page.hasMore || page.items.length >= _contentPageLimit || !_han.hasMatch(query)) {
+        return page;
+      }
+      if (acceptHostPage?.call(page) == false) return page;
+      final _ContentPage? extra;
+      try {
+        extra = await supplement(query);
+      } catch (_) {
+        return page;
+      }
+      if (extra == null) return page;
+      final seen = {for (final hit in page.items) hit.sessionId};
+      final items = [
+        ...page.items,
+        for (final hit in extra.items)
+          if (seen.add(hit.sessionId)) hit,
+      ];
+      return (
+        items: items.take(_contentPageLimit).toList(),
+        hasMore: extra.hasMore || items.length > _contentPageLimit,
+      );
     }
     final fallback = await fallbackSearch?.call(query);
     if (fallback != null) return fallback;
@@ -743,14 +778,16 @@ Future<({List<ContentHit> items, bool hasMore})?> _searchHostUserCorpus(Ref ref,
 
   final corpus = <String, SessionSearchCorpusEntry>{};
   final missingProjections = <SessionSummary>[];
+  final listedFiles = <String>{};
 
   for (final s in all) {
     if (s.blank || s.isSubagent) continue;
     var entry = extractProjectionSearchCorpus(s.projections);
     if (guestFs != null) {
       final file = guestFs.file('${GuestFs.dshHome}/storages/session_projcache/sessions/${s.sessionId}.json');
+      listedFiles.add(file.path);
       try {
-        final stat = file.statSync();
+        final stat = await file.stat();
         if (stat.type == FileSystemEntityType.file) {
           final key = file.path;
           final cached = _localCheckpointCache[key];
@@ -758,11 +795,13 @@ Future<({List<ContentHit> items, bool hasMore})?> _searchHostUserCorpus(Ref ref,
           if (cached != null && cached.length == stat.size && cached.modified == stat.modified) {
             diskEntry = cached.entry;
           } else {
-            diskEntry = extractCheckpointJsonSearchCorpus(file.readAsStringSync());
-            if (_localCheckpointCache.length >= 512) {
-              _localCheckpointCache.remove(_localCheckpointCache.keys.first);
+            diskEntry = extractCheckpointJsonSearchCorpus(await file.readAsString());
+            // Full: keep what is cached. Every query walks the files in the
+            // same order, so evicting the oldest entry would push out the
+            // next file to read and past 512 sessions every query re-read all.
+            if (cached != null || _localCheckpointCache.length < 512) {
+              _localCheckpointCache[key] = _CachedCheckpointFile(stat.modified, stat.size, diskEntry);
             }
-            _localCheckpointCache[key] = _CachedCheckpointFile(stat.modified, stat.size, diskEntry);
           }
           entry = entry.merge(diskEntry);
         }
@@ -774,6 +813,8 @@ Future<({List<ContentHit> items, bool hasMore})?> _searchHostUserCorpus(Ref ref,
       missingProjections.add(s);
     }
   }
+  // Deleted sessions give their slots back.
+  if (guestFs != null) _localCheckpointCache.removeWhere((key, _) => !listedFiles.contains(key));
 
   // On remote hosts (or for a brand-new session not yet checkpointed to disk),
   // read projections for the newest sessions without activating an Agent.
@@ -976,7 +1017,26 @@ class SessionSearchController extends Notifier<SessionSearchState> {
 
   Future<void> _run(SessionContentSearch backend, String query, int generation) async {
     try {
-      final page = await backend.search(query).timeout(timeout);
+      // The same deadline covers both searches. A slow optional supplement may
+      // finish later, but the Host's successful page already belongs to this query.
+      _ContentPage? hostPage;
+      var expired = false;
+      bool acceptHostPage(_ContentPage page) {
+        if (expired || !ref.mounted || generation != _generation) return false;
+        hostPage = page;
+        return true;
+      }
+
+      final search = backend is HostContentSearch
+          ? backend._search(query, acceptHostPage: acceptHostPage)
+          : backend.search(query);
+      final page = await search.timeout(
+        timeout,
+        onTimeout: () {
+          expired = true;
+          return hostPage ?? (throw TimeoutException('Future not completed', timeout));
+        },
+      );
       if (!ref.mounted || generation != _generation) return;
       state = state.copyWith(content: ContentSearchStatus.ready, hits: page.items, hasMore: page.hasMore);
     } catch (error) {
@@ -1024,6 +1084,7 @@ SessionSearchView buildSessionSearchView(
   SessionSearchState state, {
   required List<SessionSummary> sessions,
   List<SessionSummary> archived = const [],
+  String Function(String?, String?) foldTitle = _foldTitle,
 }) {
   SessionSearchView viewFor(String text) {
     final query = text.trim();
@@ -1044,6 +1105,7 @@ SessionSearchView buildSessionSearchView(
         archived: archived,
         contentQuery: state.contentQuery,
         hits: sameQuery ? state.hits : const [],
+        foldTitle: foldTitle,
       ),
       content: content,
       hasMore: sameQuery && state.hasMore,
@@ -1055,11 +1117,22 @@ SessionSearchView buildSessionSearchView(
   return viewFor(state.committed);
 }
 
+// A page may search the same titles on every keystroke and again as content
+// hits arrive. Keep only folds for the current inventory and nonempty search.
+final _foldTitleProvider = Provider.autoDispose<String Function(String?, String?)>((ref) {
+  ref.watch(sessionsProvider);
+  final folded = <(String?, String?), String>{};
+  return (title, cwd) => folded.putIfAbsent((title, cwd), () => _foldTitle(title, cwd));
+});
+
 final sessionSearchViewProvider = Provider.autoDispose<SessionSearchView>((ref) {
   final state = ref.watch(sessionSearchProvider);
   final sessions = ref.watch(sessionsProvider).value ?? const <SessionSummary>[];
   final archived = ref.read(sessionsProvider.notifier).archivedSessions;
-  return buildSessionSearchView(state, sessions: sessions, archived: archived);
+  final foldTitle = state.text.trim().isEmpty && state.committed.trim().isEmpty
+      ? _foldTitle
+      : ref.watch(_foldTitleProvider);
+  return buildSessionSearchView(state, sessions: sessions, archived: archived, foldTitle: foldTitle);
 });
 
 /// Restores an archived session on the active host (it comes back in the list

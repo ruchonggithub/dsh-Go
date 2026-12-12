@@ -4,8 +4,10 @@
 // Selection order stays here; protected regex work uses a caller-owned
 // executor. IO, UI and persistence remain outside the evaluator.
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import '../js_string.dart';
 import '../regex/regex_program.dart' show isNativeRegexLiteral;
@@ -23,6 +25,42 @@ enum WorldInfoStrategy { evenly, characterFirst, globalFirst }
 /// Local book identity and the loader-normalized entry uid. Display titles and
 /// ST source names are not interchangeable with this reference.
 typedef WorldInfoEntryRef = (String bookId, String uid);
+
+// Engine cache comparison without exposing either private raw map. Remapped
+// pack books are freshly allocated each turn even when their captured source
+// is identical; public inspection getters must still return detached JSON.
+bool sameWorldInfoBook(WorldInfoBook left, WorldInfoBook right) =>
+    identical(left, right) ||
+    (left.id == right.id &&
+        left.source == right.source &&
+        left.stWorldName == right.stWorldName &&
+        left.entries.length == right.entries.length &&
+        Iterable<int>.generate(left.entries.length).every(
+          (index) =>
+              left.entries[index].uid == right.entries[index].uid &&
+              left.entries[index].sourcePointer == right.entries[index].sourcePointer,
+        ) &&
+        _sameBookJson(left._raw, right._raw));
+
+bool _sameBookJson(Object? left, Object? right) {
+  if (identical(left, right)) return true;
+  if (left is List<Object?> && right is List<Object?>) {
+    return left.length == right.length &&
+        Iterable<int>.generate(left.length).every((index) => _sameBookJson(left[index], right[index]));
+  }
+  if (left is Map<String, Object?> && right is Map<String, Object?>) {
+    if (left.length != right.length) return false;
+    final rightEntries = right.entries.iterator;
+    for (final entry in left.entries) {
+      rightEntries.moveNext();
+      if (entry.key != rightEntries.current.key || !_sameBookJson(entry.value, rightEntries.current.value)) {
+        return false;
+      }
+    }
+    return true;
+  }
+  return left == right;
+}
 
 /// Per-evaluation external requests and their result rows are bounded together.
 const worldInfoExternalActivationLimit = 64;
@@ -46,8 +84,8 @@ enum WorldInfoScanPhase { initial, recursion, minActivations }
 /// Keeps the complete original book, including fields this wave does not use.
 /// A character book is the card's `data.character_book`, not the whole card.
 class WorldInfoBook {
-  WorldInfoBook._(this.id, this.source, this.raw, this.stWorldName) {
-    final original = raw['entries'];
+  WorldInfoBook._(this.id, this.source, this._raw, this.stWorldName, {bool shared = false}) : _shared = shared {
+    final original = _raw['entries'];
     final byId = <String, (Map<String, Object?>, int)>{};
     final parsed = <WorldInfoEntry>[];
     if (original is Map<String, Object?>) {
@@ -78,8 +116,9 @@ class WorldInfoBook {
 
   WorldInfoBook._remapped(WorldInfoBook original, this.id, this.stWorldName, Map<String, String> entryUidsByPointer)
     : source = original.source,
-      raw = _copyTimedValue(original.raw)! as Map<String, Object?> {
-    final rows = raw['entries'];
+      _shared = true,
+      _raw = _copyTimedValue(original._raw)! as Map<String, Object?> {
+    final rows = _raw['entries'];
     final copiedRows = <String, Map<String, Object?>>{
       if (rows is Map<String, Object?>)
         for (final row in rows.entries)
@@ -100,7 +139,7 @@ class WorldInfoBook {
           this,
           uid,
           value,
-          identical(entry._fields, entry.raw) ? value : _copyTimedValue(entry._fields)! as Map<String, Object?>,
+          identical(entry._fields, entry._raw) ? value : _copyTimedValue(entry._fields)! as Map<String, Object?>,
           entry.sourcePointer,
         ),
       );
@@ -115,24 +154,35 @@ class WorldInfoBook {
     String? stWorldName,
   }) => WorldInfoBook._(id, source, jsonDecode(jsonEncode(json)) as Map<String, Object?>, stWorldName ?? id);
 
+  /// A reusable execution view. Public inspection still receives detached JSON.
+  factory WorldInfoBook.cached({
+    required String id,
+    required WorldInfoSource source,
+    required Map<String, Object?> json,
+    String? stWorldName,
+  }) => WorldInfoBook._(id, source, _copyTimedValue(json)! as Map<String, Object?>, stWorldName ?? id, shared: true);
+
   final String id;
 
   /// ST's world filename/name, not the display title. Local IDs may differ.
   final String stWorldName;
   final WorldInfoSource source;
-  final Map<String, Object?> raw;
+  final Map<String, Object?> _raw;
+  final bool _shared;
+  Map<String, Object?> get raw => _shared ? _copyTimedValue(_raw)! as Map<String, Object?> : _raw;
   late final List<WorldInfoEntry> entries;
-  String get name => raw['name'] is String ? raw['name'] as String : id;
+  String get name => _raw['name'] is String ? _raw['name'] as String : id;
 }
 
 class WorldInfoEntry {
-  const WorldInfoEntry._(this.book, this.uid, this.raw, this._fields, this.sourcePointer);
+  const WorldInfoEntry._(this.book, this.uid, this._raw, this._fields, this.sourcePointer);
   final WorldInfoBook book;
   final String uid;
 
   /// The original object location, before V3 uid deduplication and sorting.
   final String sourcePointer;
-  final Map<String, Object?> raw;
+  final Map<String, Object?> _raw;
+  Map<String, Object?> get raw => book._shared ? _copyTimedValue(_raw)! as Map<String, Object?> : _raw;
   final Map<String, Object?> _fields;
 
   /// Actual loader declarations: absence and explicit null remain distinct.
@@ -148,8 +198,11 @@ class WorldInfoEntry {
       _copyTimedValue({if (_fields.containsKey('delay')) 'delay': _fields['delay']})! as Map<String, Object?>;
 
   WorldInfoEntryRef get identity => (book.id, uid);
-  List<String> get keys => _strings(_fields['key']);
-  List<String> get secondaryKeys => _strings(_fields['keysecondary']);
+  List<String> get keys =>
+      book._shared ? (_entryKeys[this] ??= List<String>.unmodifiable(_strings(_fields['key']))) : _strings(_fields['key']);
+  List<String> get secondaryKeys => book._shared
+      ? (_entrySecondaryKeys[this] ??= List<String>.unmodifiable(_strings(_fields['keysecondary'])))
+      : _strings(_fields['keysecondary']);
   String get content => _string(_fields['content']);
   String get comment => _string(_fields['comment']);
   bool get constant => _fields['constant'] == true;
@@ -172,18 +225,22 @@ class WorldInfoEntry {
   bool get groupOverride => _fields['groupOverride'] == true;
   num get groupWeight => _number(_fields['groupWeight']) ?? 100;
   int? get scanDepth => _integer(_fields['scanDepth']);
-  bool? get caseSensitive => _boolean(raw['case_sensitive']) ?? _boolean(_fields['caseSensitive']);
-  bool get useRegex => raw['use_regex'] == true;
+  bool? get caseSensitive => _boolean(_raw['case_sensitive']) ?? _boolean(_fields['caseSensitive']);
+  bool get useRegex => _raw['use_regex'] == true;
   bool? get matchWholeWords => _boolean(_fields['matchWholeWords']);
   bool? get useGroupScoring => _boolean(_fields['useGroupScoring']);
   List<String> get triggers => _strings(_fields['triggers']);
 
   /// Exact ST loader hash, including field order and the original ST decorator parser.
-  int get stHash => _entryHash(this);
+  int get stHash => book._shared ? (_entryHashes[this] ??= _entryHash(this)) : _entryHash(this);
   String get stKey =>
       '${_fields.containsKey('world') ? _jsString(_fields['world']) : book.stWorldName}.'
       '${_fields.containsKey('uid') ? _jsString(_fields['uid']) : 'undefined'}';
 }
+
+final _entryHashes = Expando<int>('world info entry hashes');
+final _entryKeys = Expando<List<String>>('world info entry keys');
+final _entrySecondaryKeys = Expando<List<String>>('world info entry secondary keys');
 
 /// Engine-only runtime view. The stored book and all loader fields stay intact.
 WorldInfoBook remapWorldInfoBook(
@@ -202,8 +259,8 @@ Map<String, Object?> exportGameplayWorldInfoEntry(
   required String id,
   required bool characterBook,
 }) {
-  final wasCharacterBook = entry.book.raw['entries'] is List<Object?>;
-  final result = _copyTimedValue(entry.raw)! as Map<String, Object?>;
+  final wasCharacterBook = entry.book._raw['entries'] is List<Object?>;
+  final result = _copyTimedValue(entry._raw)! as Map<String, Object?>;
   if (wasCharacterBook == characterBook) {
     result[characterBook ? 'id' : 'uid'] = id;
     return result;
@@ -529,7 +586,7 @@ Iterable<({WorldInfoEntry entry, String path})> worldInfoStoredEntries(WorldInfo
     _regexInspectionEntries(book);
 
 Iterable<({WorldInfoEntry entry, String path})> _regexInspectionEntries(WorldInfoBook book) sync* {
-  final entries = book.raw['entries'];
+  final entries = book._raw['entries'];
   if (entries is List<Object?>) {
     for (var index = 0; index < entries.length; index++) {
       final value = entries[index]! as Map<String, Object?>;
@@ -982,7 +1039,15 @@ class WorldInfoEngine {
     if (settings.budgetCap > 0 && budget > settings.budgetCap) budget = settings.budgetCap;
     final entries = worldInfoExecutionEntries(input.books, strategy: settings.strategy);
     external.resolve(entries);
-    final sorted = entries.map((entry) => _RuntimeEntry(entry, input, packSources[entry.identity])).toList();
+    final sorted = <_RuntimeEntry>[];
+    for (var index = 0; index < entries.length; index++) {
+      if (index > 0 && index % 64 == 0) {
+        await Future<void>.delayed(Duration.zero);
+        input.checkCancelled?.call();
+      }
+      final entry = entries[index];
+      sorted.add(_RuntimeEntry(entry, input, packSources[entry.identity]));
+    }
     final pack = _PackWorldInfoState(input, sorted);
     final timed = _TimedEffects(input, sorted, pack);
     final decoratorHistory = _DecoratorHistory(input, pack);
@@ -1000,10 +1065,13 @@ class WorldInfoEngine {
       if (settings.maxRecursionSteps != 0 && settings.maxRecursionSteps <= rounds) break;
       rounds++;
       buffer.round = rounds;
+      buffer.clearScanCache();
       WorldInfoScanPhase? next;
       final candidates = <_RuntimeEntry>[];
       final reasons = <_RuntimeEntry, _MatchReason>{};
-      for (final item in sorted) {
+      for (var index = 0; index < sorted.length; index++) {
+        if (index > 0 && index % 64 == 0) await Future<void>.delayed(Duration.zero);
+        final item = sorted[index];
         final entry = item.entry;
         buffer.checkCancelled();
         if (buffer.skippedEntries.contains(entry.identity)) continue;
@@ -1236,14 +1304,12 @@ class WorldInfoEngine {
 }
 
 class _RuntimeEntry {
-  _RuntimeEntry(this.entry, WorldInfoInput input, this.packSource)
-    : decorators = _Decorators(entry, input),
-      hash = _entryHash(entry) {
+  _RuntimeEntry(this.entry, WorldInfoInput input, this.packSource) : decorators = _Decorators(entry, input) {
     content = decorators.content;
   }
   final WorldInfoEntry entry;
   final WorldInfoPackSource? packSource;
-  final int hash;
+  late final int hash = entry.stHash;
   final _Decorators decorators;
   late String content;
 }
@@ -1353,7 +1419,7 @@ const _worldInfoPlainPatternLimit = 1000;
 final _worldInfoPlainPatterns = <String, RegExp>{};
 
 // The needle is already case-normalized by _plainMatches. Escaping keeps this
-// cache separate from user regex programs, which remain in the T21 worker.
+// cache separate from user regex programs, which remain in the regex worker.
 RegExp _worldInfoPlainPattern(String needle) {
   final cached = _worldInfoPlainPatterns.remove(needle);
   if (cached != null) {
@@ -1366,6 +1432,53 @@ RegExp _worldInfoPlainPattern(String needle) {
   }
   _worldInfoPlainPatterns[needle] = compiled;
   return compiled;
+}
+
+class _ScanText {
+  _ScanText(this.raw);
+  static final empty = _ScanText('');
+  final String raw;
+  String? _lower;
+  Uint32List? _rawBigrams;
+  Uint32List? _lowerBigrams;
+
+  String get lower => raw.isEmpty ? '' : (_lower ??= lowercaseWorldInfoPlain(raw));
+
+  /// Exact necessary condition: if `false`, [needle] cannot occur anywhere as a
+  /// contiguous UTF-16 substring of the target text (zero false negatives).
+  bool mayContain(String needle, {required bool caseSensitive}) {
+    final nLen = needle.length;
+    if (nLen < 2) return true;
+    final text = caseSensitive ? raw : lower;
+    if (text.length < 128) return true;
+    final bits = caseSensitive
+        ? (_rawBigrams ??= _buildBigramBits(raw))
+        : (_lowerBigrams ??= _buildBigramBits(lower));
+    var prev = needle.codeUnitAt(0);
+    for (var i = 1; i < nLen; i++) {
+      final cur = needle.codeUnitAt(i);
+      final h = _bigramHash(prev, cur);
+      if ((bits[h >> 5] & (1 << (h & 31))) == 0) return false;
+      prev = cur;
+    }
+    return true;
+  }
+
+  static int _bigramHash(int a, int b) => ((a * 31 + b) ^ (a >> 5)) & 0xffff;
+
+  static Uint32List _buildBigramBits(String s) {
+    final bits = Uint32List(2048);
+    final len = s.length;
+    if (len < 2) return bits;
+    var prev = s.codeUnitAt(0);
+    for (var i = 1; i < len; i++) {
+      final cur = s.codeUnitAt(i);
+      final h = _bigramHash(prev, cur);
+      bits[h >> 5] |= 1 << (h & 31);
+      prev = cur;
+    }
+    return bits;
+  }
 }
 
 class _ScanBuffer {
@@ -1381,12 +1494,19 @@ class _ScanBuffer {
       }
       index++;
     }
+    final injections = input.scanInjections.where((text) => text.isNotEmpty).toList();
+    _injectionsSuffix = injections.isEmpty ? '' : '$_scanJoiner${injections.join(_scanJoiner)}';
   }
+  static const _scanJoiner = '\n\x01';
   final WorldInfoInput input;
   final RegexExecutor worker;
   final _ExternalActivations external;
   final messages = <String>[];
   final recursive = <String>[];
+  late final String _injectionsSuffix;
+  final _scanCache = <(int, int, int), _ScanText>{};
+  final _lowerNeedles = <String, String>{};
+  final _plainPatterns = <String, RegExp>{};
   final skippedEntries = <(String, String)>{};
   final diagnostics = <WorldInfoRegexDiagnostic>[];
   final _diagnosticKeys = <(String, String, String, String)>{};
@@ -1396,6 +1516,10 @@ class _ScanBuffer {
   int get depth => input.settings.scanDepth + skew;
 
   void checkCancelled() => input.checkCancelled?.call();
+
+  /// Releases the previous round's joined scan buffers so multi-round
+  /// `minActivations` skewing retains only one round's text in memory.
+  void clearScanCache() => _scanCache.clear();
 
   String expand(String text) {
     checkCancelled();
@@ -1448,46 +1572,99 @@ class _ScanBuffer {
     }
   }
 
-  String get(WorldInfoEntry entry, WorldInfoScanPhase phase, {int? scanDepth}) {
+  _ScanText getText(WorldInfoEntry entry, WorldInfoScanPhase phase, {int? scanDepth}) {
     final effectiveDepth = scanDepth ?? entry.scanDepth ?? depth;
-    if (effectiveDepth <= 0) return '';
-    const joiner = '\n\x01';
-    var result = '\x01${messages.take(math.min(effectiveDepth, 1000)).join(joiner)}';
-    final global = {
-      'matchPersonaDescription': input.personaDescription,
-      'matchCharacterDescription': input.characterDescription,
-      'matchCharacterPersonality': input.characterPersonality,
-      'matchCharacterDepthPrompt': input.characterDepthPrompt,
-      'matchScenario': input.scenario,
-      'matchCreatorNotes': input.creatorNotes,
-    };
-    for (final item in global.entries) {
-      if (entry._fields[item.key] == true && item.value.isNotEmpty) result += '$joiner${item.value}';
-    }
-    final injections = input.scanInjections.where((text) => text.isNotEmpty).toList();
-    if (injections.isNotEmpty) result += '$joiner${injections.join(joiner)}';
-    if (recursive.isNotEmpty && phase != WorldInfoScanPhase.minActivations) {
-      result += '$joiner${recursive.join(joiner)}';
-    }
-    return result;
+    if (effectiveDepth <= 0) return _ScanText.empty;
+    final clampedDepth = math.min(effectiveDepth, messages.length);
+    final fields = entry._fields;
+    var flags = 0;
+    if (fields['matchPersonaDescription'] == true && input.personaDescription.isNotEmpty) flags |= 1;
+    if (fields['matchCharacterDescription'] == true && input.characterDescription.isNotEmpty) flags |= 2;
+    if (fields['matchCharacterPersonality'] == true && input.characterPersonality.isNotEmpty) flags |= 4;
+    if (fields['matchCharacterDepthPrompt'] == true && input.characterDepthPrompt.isNotEmpty) flags |= 8;
+    if (fields['matchScenario'] == true && input.scenario.isNotEmpty) flags |= 16;
+    if (fields['matchCreatorNotes'] == true && input.creatorNotes.isNotEmpty) flags |= 32;
+    final recursiveCount = phase == WorldInfoScanPhase.minActivations ? 0 : recursive.length;
+    final key = (clampedDepth, flags, recursiveCount);
+    return _scanCache[key] ??= _buildScanText(clampedDepth, flags, recursiveCount);
   }
 
-  Future<bool> matches(
-    String haystack,
+  _ScanText _buildScanText(int clampedDepth, int flags, int recursiveCount) {
+    final buf = StringBuffer('\x01');
+    for (var i = 0; i < clampedDepth; i++) {
+      if (i > 0) buf.write(_scanJoiner);
+      buf.write(messages[i]);
+    }
+    if ((flags & 1) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.personaDescription);
+    }
+    if ((flags & 2) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.characterDescription);
+    }
+    if ((flags & 4) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.characterPersonality);
+    }
+    if ((flags & 8) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.characterDepthPrompt);
+    }
+    if ((flags & 16) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.scenario);
+    }
+    if ((flags & 32) != 0) {
+      buf
+        ..write(_scanJoiner)
+        ..write(input.creatorNotes);
+    }
+    if (_injectionsSuffix.isNotEmpty) buf.write(_injectionsSuffix);
+    if (recursiveCount > 0) {
+      buf.write(_scanJoiner);
+      for (var i = 0; i < recursiveCount; i++) {
+        if (i > 0) buf.write(_scanJoiner);
+        buf.write(recursive[i]);
+      }
+    }
+    return _ScanText(buf.toString());
+  }
+
+  String get(WorldInfoEntry entry, WorldInfoScanPhase phase, {int? scanDepth}) =>
+      getText(entry, phase, scanDepth: scanDepth).raw;
+
+  FutureOr<bool> matches(
+    _ScanText haystack,
+    String needle,
+    WorldInfoEntry entry,
+    WorldInfoScanPhase phase,
+    String keyPath,
+  ) {
+    checkCancelled();
+    if (!entry.useRegex && !isNativeRegexLiteral(needle)) {
+      return _plainMatches(haystack, needle, entry);
+    }
+    return _matchesRegex(haystack, needle, entry, phase, keyPath);
+  }
+
+  Future<bool> _matchesRegex(
+    _ScanText haystack,
     String needle,
     WorldInfoEntry entry,
     WorldInfoScanPhase phase,
     String keyPath,
   ) async {
-    checkCancelled();
-    if (!entry.useRegex && !isNativeRegexLiteral(needle)) {
-      return _plainMatches(haystack, needle, entry);
-    }
     _admitRule(entry, phase, keyPath);
     checkCancelled();
     final result = await worker.hasMatch(
       needle,
-      haystack,
+      haystack.raw,
       dialect: entry.useRegex ? RegexDialect.v3Keyword : RegexDialect.nativeKeyword,
       caseSensitive: entry.caseSensitive ?? input.settings.caseSensitive,
     );
@@ -1507,19 +1684,22 @@ class _ScanBuffer {
     return result.status == RegexMatchStatus.matched;
   }
 
-  bool _plainMatches(String haystack, String needle, WorldInfoEntry entry) {
-    if (!(entry.caseSensitive ?? input.settings.caseSensitive)) {
-      haystack = lowercaseWorldInfoPlain(haystack);
-      needle = lowercaseWorldInfoPlain(needle);
+  bool _plainMatches(_ScanText haystack, String needle, WorldInfoEntry entry) {
+    final caseSensitive = entry.caseSensitive ?? input.settings.caseSensitive;
+    final normalizedNeedle = caseSensitive ? needle : (_lowerNeedles[needle] ??= lowercaseWorldInfoPlain(needle));
+    if (!haystack.mayContain(normalizedNeedle, caseSensitive: caseSensitive)) {
+      return false;
     }
-    if (!(entry.matchWholeWords ?? input.settings.matchWholeWords) || needle.split(_worldInfoWhitespace).length > 1) {
-      return haystack.contains(needle);
+    final text = caseSensitive ? haystack.raw : haystack.lower;
+    if (!(entry.matchWholeWords ?? input.settings.matchWholeWords) || _worldInfoWhitespace.hasMatch(normalizedNeedle)) {
+      return text.contains(normalizedNeedle);
     }
-    return _worldInfoPlainPattern(needle).hasMatch(haystack);
+    final pattern = _plainPatterns[normalizedNeedle] ??= _worldInfoPlainPattern(normalizedNeedle);
+    return pattern.hasMatch(text);
   }
 
   Future<int> score(WorldInfoEntry entry, WorldInfoScanPhase phase, {int? scanDepth}) async {
-    final text = get(entry, phase, scanDepth: scanDepth);
+    final text = getText(entry, phase, scanDepth: scanDepth);
     // ST scoring does not substitute or trim keys, unlike activation matching.
     final keys = entry.keys;
     final secondaryKeys = entry.secondaryKeys;
@@ -1551,7 +1731,7 @@ class _IndeterminateWorldInfoEntry implements Exception {
 }
 
 String _keywordPath(WorldInfoEntry entry, bool secondary, int index) {
-  final field = entry.book.raw['entries'] is List<Object?>
+  final field = entry.book._raw['entries'] is List<Object?>
       ? (secondary ? 'secondary_keys' : 'keys')
       : (secondary ? 'keysecondary' : 'key');
   final original = entry._fields[secondary ? 'keysecondary' : 'key'];
@@ -1572,7 +1752,7 @@ Future<_MatchReason?> _keywords(
   WorldInfoScanPhase phase, {
   int? scanDepth,
 }) async {
-  final text = buffer.get(entry, phase, scanDepth: scanDepth);
+  final text = buffer.getText(entry, phase, scanDepth: scanDepth);
   final keys = entry.keys;
   if (entry.useRegex) {
     final expanded = [for (final key in keys) buffer.expand(key)];
@@ -1591,9 +1771,11 @@ Future<_MatchReason?> _keywords(
   for (var index = 0; index < keys.length; index++) {
     final key = keys[index];
     final substituted = buffer.expand(key);
-    final found =
-        substituted.isNotEmpty &&
-        await buffer.matches(text, trimJsWhitespace(substituted), entry, phase, _keywordPath(entry, false, index));
+    var found = false;
+    if (substituted.isNotEmpty) {
+      final result = buffer.matches(text, trimJsWhitespace(substituted), entry, phase, _keywordPath(entry, false, index));
+      found = result is bool ? result : await result;
+    }
     buffer.checkCancelled();
     if (found) {
       primary = key;
@@ -1601,17 +1783,20 @@ Future<_MatchReason?> _keywords(
     }
   }
   if (primary == null || primary.isEmpty) return null;
-  if (!entry.selective || entry.secondaryKeys.isEmpty) return _MatchReason('keywords', primary: primary);
+  if (!entry.selective) return _MatchReason('keywords', primary: primary);
+  final secondaryKeys = entry.secondaryKeys;
+  if (secondaryKeys.isEmpty) return _MatchReason('keywords', primary: primary);
   var any = false;
   var all = true;
   final matched = <String>[];
-  final secondaryKeys = entry.secondaryKeys;
   for (var index = 0; index < secondaryKeys.length; index++) {
     final key = secondaryKeys[index];
     final substituted = buffer.expand(key);
-    final found =
-        substituted.isNotEmpty &&
-        await buffer.matches(text, trimJsWhitespace(substituted), entry, phase, _keywordPath(entry, true, index));
+    var found = false;
+    if (substituted.isNotEmpty) {
+      final result = buffer.matches(text, trimJsWhitespace(substituted), entry, phase, _keywordPath(entry, true, index));
+      found = result is bool ? result : await result;
+    }
     buffer.checkCancelled();
     if (found) {
       any = true;
@@ -1909,13 +2094,19 @@ List<String> _objectKeys(Iterable<String> keys) {
   final indexes = <int>[];
   final others = <String>[];
   for (final key in keys) {
-    final value = int.tryParse(key);
-    if (value != null && value >= 0 && value < 4294967295 && value.toString() == key) {
-      indexes.add(value);
-    } else {
-      others.add(key);
+    if (key.isNotEmpty) {
+      final first = key.codeUnitAt(0);
+      if (first >= 0x30 && first <= 0x39) {
+        final value = int.tryParse(key);
+        if (value != null && value >= 0 && value < 4294967295 && value.toString() == key) {
+          indexes.add(value);
+          continue;
+        }
+      }
     }
+    others.add(key);
   }
+  if (indexes.isEmpty) return others;
   indexes.sort();
   return [...indexes.map((value) => '$value'), ...others];
 }

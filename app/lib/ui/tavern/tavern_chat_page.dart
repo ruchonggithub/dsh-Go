@@ -1,28 +1,33 @@
-// One tavern chat (docs/design/roleplay-ui.md §2, §7): the current path of the
+// One tavern chat (docs/design/roleplay.md): the current path of the
 // tree, the reply as it streams, alternatives under the last reply (‹ 2/5 ›),
 // and a long-press menu for the rest. Messages draw with the chat's own
-// widgets for now; the canvas (WebView, ST's display pipeline) replaces the
-// list once regex and HTML land (R2).
+// widgets, or on the whole-page canvas when it is turned on (a trial, 酒馆设置).
 
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:dsh_tavern/dsh_tavern.dart';
-import 'package:flutter/foundation.dart' show ValueListenable, listEquals;
+import 'package:flutter/foundation.dart' show DiagnosticPropertiesBuilder, IntProperty, ValueListenable, listEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../speech/read_aloud.dart';
 import '../../speech/voice_cloud.dart';
 import '../speech/speech_ui.dart';
 import '../../state/connection_state.dart';
+import '../../state/provider_keys.dart';
+import '../../state/providers_state.dart';
 import '../../state/settings_state.dart';
+import '../../state/talk_days_state.dart';
 import '../../state/voice_model_state.dart';
 import '../../state/voice_settings.dart';
 import '../../state/voice_state.dart';
+import '../../tavern/tavern_app_channel.dart';
 import '../../tavern/tavern_backgrounds.dart';
 import '../../tavern/tavern_bookmarks.dart';
 import '../../tavern/tavern_live2d.dart';
@@ -32,7 +37,10 @@ import '../../tavern/tavern_interact.dart';
 import '../../tavern/tavern_islands.dart';
 import '../../tavern/tavern_canvas.dart';
 import '../../tavern/tavern_canvas_calls.dart';
+import '../../tavern/tavern_canvas_host.dart' show tavernHostButtonPrefix;
 import '../../tavern/tavern_card_scripts.dart';
+import '../../tavern/tavern_channels.dart' show tavernChannelKeysProvider;
+import '../../tavern/tavern_script_wire.dart' show tavernScriptKey;
 import '../../tavern/tavern_components.dart' show tavernComponentTagsOut;
 import '../../tavern/tavern_jump.dart';
 import '../../tavern/tavern_markers.dart';
@@ -77,6 +85,7 @@ import 'tavern_island.dart';
 import 'tavern_inspector_page.dart';
 import 'tavern_interact_view.dart';
 import 'tavern_live_display.dart';
+import 'tavern_presets_page.dart' show tavernPresetSelectionProvider;
 import 'tavern_message_edit_page.dart';
 import 'tavern_personas.dart';
 import 'tavern_quick_replies_page.dart';
@@ -85,6 +94,21 @@ import 'tavern_stage_panel.dart';
 import 'tavern_vn_view.dart';
 import 'tavern_tool_strip.dart';
 import 'tavern_widgets.dart';
+
+typedef _CanvasText = ({String source, String html, bool unmarked});
+
+_CanvasText _canvasText(String shown, _CanvasText? previous) {
+  if (previous != null && previous.unmarked && previous.source == shown) return previous;
+  final source = tavernStripMarkers(shown);
+  final unmarked = identical(source, shown);
+  if (previous != null && previous.source == source) {
+    if (unmarked && !previous.unmarked) return (source: source, html: previous.html, unmarked: true);
+    return previous;
+  }
+  // Stripping a marker can join its neighbours into another marker. Only the
+  // untouched input can safely skip stripping when it appears again.
+  return (source: source, html: tavernStoryHtml(source), unmarked: unmarked);
+}
 
 class TavernChatPage extends ConsumerStatefulWidget {
   const TavernChatPage({super.key, required this.chatId});
@@ -102,14 +126,17 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   final _focus = FocusNode();
   final _scrolled = ValueNotifier(0.0);
 
+  /// The HTML page scrolls inside itself: the header is always over the story.
+  final _shaded = ValueNotifier(1.0);
+
   /// Scrolled back into the story, away from the newest lines: the chips over
   /// the box fold away for the reading (back when typing).
   final _readingBack = ValueNotifier(false);
 
-  /// 小说, reading back: the header and the composer step aside for the
-  /// story (docs/design/roleplay-roadmap.md P1), back on the way down to the
-  /// newest lines, near them, or at a tap on the story.
+  /// 小说, reading back: the header and the composer step aside for the story,
+  /// returning on the way down to the newest lines, near them, or on tap.
   final _immersive = ValueNotifier(false);
+  int _vnFollowRequest = 0;
 
   /// The frame's Scaffold: 舞台 slides in from its right edge.
   final _scaffold = GlobalKey<ScaffoldState>();
@@ -134,17 +161,17 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// Stops reading aloud if what is being read is one of the tavern's lines,
   /// and drops a read still waiting for its display text.
   void _quietTavern() {
-    _readAsk++;
+    _readAsk = null;
     _readAloud.stopWhere((id) => id.startsWith('tavern:'));
   }
 
-  /// Counts read-aloud asks: one overtaken while its text was made is dropped.
-  int _readAsk = 0;
+  /// The latest start request. A second start, even for the same line, gets its own token.
+  ({String id, Object token})? _readAsk;
   StreamSubscription<void>? _changes;
   StreamSubscription<Object?>? _turn;
 
-  /// This chat's group (engine P2 125), when it is one: its roster and how
-  /// it takes turns; and, while a batch runs, who speaks and who follows.
+  /// This chat's group, when it is one: its roster and how it takes turns; and,
+  /// while a batch runs, who speaks and who follows.
   StreamSubscription<TavernGroupChat?>? _groupWatch;
   TavernGroupChat? _group;
 
@@ -153,9 +180,9 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   bool _groupChat = false;
   TavernGroupProgress? _groupProgress;
 
-  /// The director's three suggestions for now (engine T18), first in the row
-  /// over the composer; none when it has not run, or its last thought is
-  /// for an earlier moment.
+  /// The director's three suggestions for now, first in the row over the
+  /// composer; none when it has not run, or its last thought is for an earlier
+  /// moment.
   StreamSubscription<TavernDirectorSnapshot>? _director;
   List<String> _directed = const [];
 
@@ -185,6 +212,53 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// null while nothing is being written. Fed only while the canvas shows.
   final _canvasStream = ValueNotifier<(String, String)?>(null);
   bool _canvasOn = false;
+  String? _canvasDraftSource;
+
+  /// Each message's HTML on the canvas, by node, with the text it was made
+  /// from.
+  var _canvasHtml = <String, _CanvasText>{};
+
+  void _pruneCanvasHtml() {
+    if (_canvasHtml.isEmpty) return;
+    final current = ref.read(tavernDisplayDepthsProvider(widget.chatId));
+    _canvasHtml.removeWhere((node, _) => !current.containsKey(node));
+  }
+
+  @override
+  void debugFillProperties(DiagnosticPropertiesBuilder properties) {
+    super.debugFillProperties(properties);
+    properties.add(IntProperty('cached canvas floors', _canvasHtml.length));
+  }
+
+  /// [m] as the pages and the canvas show it. A page of display passes comes
+  /// in one a frame; each building the whole page (and the canvas's every
+  /// message) again would be a page build a frame, so they are taken in
+  /// together ([_takeShown]).
+  String _shownOf(TavernMessage m) {
+    final shown = tavernShownTextProvider((widget.chatId, m.nodeId, m.text));
+    final text = shown.select((state) => state.value ?? m.text);
+    ref.listen(text, (_, _) => unawaited(_takeShown()));
+    return ref.read(text);
+  }
+
+  bool _takingShown = false;
+
+  /// Builds the page again for the display passes that came in: once all
+  /// those asked for are done, or [_shownBeat] after the first of them,
+  /// whichever is sooner.
+  Future<void> _takeShown() async {
+    if (_takingShown) return;
+    _takingShown = true;
+    final queue = ref.read(_displayQueueProvider);
+    final since = Stopwatch()..start();
+    while (!queue.idle && since.elapsed < _shownBeat) {
+      await SchedulerBinding.instance.endOfFrame;
+    }
+    _takingShown = false;
+    if (mounted) setState(() {});
+  }
+
+  static const _shownBeat = Duration(milliseconds: 200);
 
   /// A card's script on the canvas asking the engine (dsh.call): in this
   /// chat's own script context, opened on its first call.
@@ -197,11 +271,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     pages: ref.read(tavernScriptPagesProvider),
     avatar: (id) async => tavernImageDataUrl((await _tavern.character(id))?.avatarPath),
     interact: _interact,
-  )..liveButtons.addListener(_buttonsChanged);
-
-  void _buttonsChanged() {
-    if (mounted) setState(() {});
-  }
+  );
 
   /// Whether this page has looked at the card for MVU.
   bool _mvuAsked = false;
@@ -209,24 +279,46 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// MVU being turned on for this chat; a reply starts after it, so its
   /// variables are counted from the first.
   Future<void>? _mvuOn;
+  bool _mvuSettled = false;
+  bool _waitingMvuReply = false;
+
+  // The turn's draft until send hands it to the engine.
+  String? _waitingMvuDraft;
 
   Stream<TavernEvent> _afterMvu(Stream<TavernEvent> Function() start) {
     final on = _mvuOn;
     return on == null ? start() : Stream.fromFuture(on.catchError((_) {})).asyncExpand((_) => start());
   }
 
+  Stream<TavernEvent> _sendAfterMvu(String text) {
+    Stream<TavernEvent> send() {
+      _waitingMvuDraft = null;
+      _countMessage(said: text.trim().isNotEmpty);
+      return _tavern.send(widget.chatId, text);
+    }
+
+    final on = _mvuOn;
+    if (on == null) return send();
+    _waitingMvuDraft = text;
+    return Stream.fromFuture(on.catchError((_) {})).asyncExpand((_) => send());
+  }
+
   /// Turns the engine's MVU on for this chat, once: the card's [initvar]
   /// read in, and its replies' variable updates kept from then on.
   Future<void> _turnOnMvu() async {
-    final prefs = await SharedPreferences.getInstance();
-    final key = '$tavernMvuOnKey${widget.chatId}';
-    if (prefs.getBool(key) ?? false) return;
-    final reply = await _canvasCalls.handle({
-      'id': 0,
-      'method': 'setMvuEnabled',
-      'params': {'enabled': true},
-    });
-    if (reply['ok'] == true) await prefs.setBool(key, true);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final key = '$tavernMvuOnKey${widget.chatId}';
+      if (prefs.getBool(key) ?? false) return;
+      final reply = await _canvasCalls.handle({
+        'id': 0,
+        'method': 'setMvuEnabled',
+        'params': {'enabled': true},
+      });
+      if (reply['ok'] == true) await prefs.setBool(key, true);
+    } finally {
+      _mvuSettled = true;
+    }
   }
 
   /// A card script's request to the person, shown here: a dialog, a notice,
@@ -256,14 +348,53 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   Map<String, String> _canvasNames = const {};
 
   void _feedCanvas() {
-    if (!_canvasOn) return;
     final text = _live.shown;
-    // In a group, the member speaking as of their own events, which come
-    // before the page rebuilds for them.
+    if (!_canvasOn || !_running || _drafting || text.isEmpty) {
+      _canvasDraftSource = null;
+      _canvasStream.value = null;
+      return;
+    }
+    // A page rebuild and a stream beat can see the same displayed reply.
+    // Its author may still change independently in a group.
     final speaker = _canvasNames[_group == null ? null : _groupProgress?.speakerCharacterId] ?? _canvasSpeaker;
-    _canvasStream.value = _running && !_drafting && text.isNotEmpty
-        ? (speaker, tavernStoryHtml(tavernComponentTagsOut(tavernStripMarkers(text))))
-        : null;
+    final previous = _canvasStream.value;
+    final html = previous != null && text == _canvasDraftSource
+        ? previous.$2
+        : tavernStoryHtml(tavernComponentTagsOut(tavernStripMarkers(text)), streaming: true);
+    _canvasDraftSource = text;
+    _canvasStream.value = (speaker, html);
+  }
+
+  /// The reply as it grows, fed to the canvas at most once every
+  /// [_EveryBeat.beat] (the last piece always): it is made into HTML whole
+  /// each time, not for every piece that arrives.
+  Timer? _canvasBeat;
+  bool _canvasMissed = false;
+  final _texture = StreamTexture();
+
+  /// 声音与触感: the reply's beats as they show, felt while this page is in front; a new
+  /// paragraph a little firmer than the words.
+  void _feelBeat() {
+    // Cleared for the next reply: its first piece is a first piece again, unfelt.
+    if (_live.text.isEmpty) return _texture.reset();
+    final beat = _texture.next(_live.shown);
+    if (beat != null && (ModalRoute.isCurrentOf(context) ?? true)) Feel.stream(beat);
+  }
+
+  void _feedCanvasOnBeat() {
+    if (!_canvasOn) return;
+    if (_canvasBeat != null) {
+      _canvasMissed = true;
+      return;
+    }
+    _feedCanvas();
+    _canvasBeat = Timer(_EveryBeat.beat, () {
+      _canvasBeat = null;
+      if (_canvasMissed && mounted) {
+        _canvasMissed = false;
+        _feedCanvasOnBeat();
+      }
+    });
   }
 
   String? _error;
@@ -276,6 +407,10 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   ({String label, VoidCallback onPressed})? _action;
 
   bool get _running => _turn != null && !_rejoining;
+
+  /// A script's non-silent 酒馆助手 generation is running (in any page).
+  bool _helperBusy = false;
+  StreamSubscription<TavernHelperGenerationControlState>? _helperWatch;
 
   /// Listening for a reply from before this page opened, none seen yet: not
   /// running until one shows.
@@ -300,7 +435,19 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   void initState() {
     super.initState();
     _readAloud; // Bound now: dispose can't read providers.
-    _changes = _tavern.pathChanges(widget.chatId).listen((_) => unawaited(_reload()));
+    _changes = _tavern.pathChanges(widget.chatId).listen((_) {
+      _pathRevision++;
+      unawaited(_reload());
+    });
+    // A script's 酒馆助手 generation that is not silent holds the composer,
+    // as ST's send button is held.
+    if (_tavern.scripts case final TavernHelperGenerationControl helper) {
+      _helperWatch = helper.watchHelperGenerations().listen((state) {
+        if (mounted && state.blocksMainGeneration != _helperBusy) {
+          setState(() => _helperBusy = state.blocksMainGeneration);
+        }
+      });
+    }
     _director = _tavern.watchDirector(widget.chatId).listen(
       (view) {
         final run = view.latestSuccess;
@@ -332,24 +479,148 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     );
     _voiceFlag = ref.read(voiceInputActiveProvider.notifier);
     _voice.addListener(_reportVoice);
-    _live.addListener(_feedCanvas);
+    _live.addListener(_feedCanvasOnBeat);
+    _live.addListener(_feelBeat);
+    _watchAppChannel();
+  }
+
+  /// The on-device engine's providers, followed while this tavern has no model.
+  ProviderSubscription<AsyncValue<ProvidersSnapshot?>>? _appProviders;
+  ProvidersSnapshot? _appSnapshot;
+  final _appWatch = <ProviderSubscription<Object?>>[];
+  bool _adopting = false;
+  bool _adoptAgain = false;
+
+  /// DeepSeek's own channel and no key there: a third-party model the app already talks to takes
+  /// over (as 添加渠道 › 从 App 复制 would), so it is not set up twice. Followed for as long as the
+  /// page is open: the engine may connect, the settings read back or the channel change later.
+  void _watchAppChannel() {
+    if (_tavern is TavernPreview) return;
+    void check() => unawaited(_takeAppChannel());
+    _appWatch.addAll([
+      ref.listenManual(tavernNeedsKeyProvider, (_, _) => check()),
+      ref.listenManual(tavernSettingsProvider.select((s) => s.loaded), (_, _) => check()),
+      ref.listenManual(settingsProvider.select((s) => s.loaded), (_, _) => check()),
+    ]);
+    check();
+  }
+
+  /// No model at all: both settings read back (before that an empty channel list and no key only
+  /// mean "not loaded yet"), DeepSeek's own channel, and no key for it.
+  bool get _noModel =>
+      ref.read(tavernSettingsProvider).loaded && ref.read(settingsProvider).loaded && ref.read(tavernNeedsKeyProvider);
+
+  Future<void> _takeAppChannel() async {
+    if (!mounted) return;
+    // Without a connection there are no providers to read (and none is started from here).
+    if (!_noModel || !ref.exists(activeConnectionProvider)) {
+      _appProviders?.close();
+      _appProviders = null;
+      _appSnapshot = null;
+      return;
+    }
+    if (_appProviders == null) {
+      _appProviders = ref.listenManual(customProvidersProvider, (_, next) {
+        _appSnapshot = next.value;
+        unawaited(_takeAppChannel());
+      });
+      _appSnapshot = _appProviders!.read().value;
+    }
+    final snapshot = _appSnapshot;
+    // Only the phone's own engine: its providers' keys are the ones the phone keeps, by id. A
+    // remote host's provider of the same id may point somewhere else entirely.
+    if (snapshot == null || !snapshot.local || snapshot.providers.isEmpty) return;
+    if (_adopting) {
+      _adoptAgain = true;
+      return;
+    }
+    _adopting = true;
+    try {
+      final keys = await ref.read(providerKeyVaultProvider).readAll();
+      if (!mounted || !_noModel || !identical(snapshot, _appSnapshot)) {
+        _adoptAgain = true;
+        return;
+      }
+      final stored = ref.read(tavernChannelKeysProvider);
+      final name = await adoptTavernAppChannel(
+        ref.read(tavernSettingsProvider.notifier),
+        ref.read(tavernSettingsProvider),
+        snapshot.providers,
+        keys,
+        storedKey: stored.read,
+      );
+      if (name == null || !mounted) return;
+      showBriefNotice(context, context.l10n.tavernChannelFromApp(name));
+    } on Object {
+      // The banner over the box still offers to set one up.
+    } finally {
+      _adopting = false;
+      if (_adoptAgain && mounted) {
+        _adoptAgain = false;
+        unawaited(_takeAppChannel());
+      }
+    }
+  }
+
+  /// No model to answer with yet: DeepSeek's own key, or a channel of one's own (the app's
+  /// providers are offered there too). Either one does.
+  Future<void> _openModelSetup() async {
+    final l10n = context.l10n;
+    final route = await showAppSheet<Route<void>>(
+      context,
+      builder: (sheet) => SafeArea(
+        top: false,
+        child: SheetGroup(
+          margin: _sheetMargin,
+          children: [
+            SettingsTile(
+              key: const ValueKey('tavern-setup-deepseek'),
+              icon: AppIcons.apiKey,
+              tinted: false,
+              title: l10n.tavernSetupDeepSeek,
+              onTap: () =>
+                  Navigator.of(sheet).pop(MaterialPageRoute<void>(builder: (_) => const ApiKeyPage(onboarding: false))),
+            ),
+            SettingsTile(
+              key: const ValueKey('tavern-setup-channel'),
+              icon: AppIcons.add,
+              tinted: false,
+              title: l10n.tavernChannelAdd,
+              subtitle: l10n.tavernSetupChannelNote,
+              onTap: () => Navigator.of(sheet).pop(TavernChannelEditPage.route(null)),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (route == null || !mounted) return;
+    await Navigator.of(context).push(route);
   }
 
   @override
   void dispose() {
+    _appProviders?.close();
+    for (final watch in _appWatch) {
+      watch.close();
+    }
     unawaited(_changes?.cancel());
+    unawaited(_helperWatch?.cancel());
     unawaited(_director?.cancel());
     unawaited(_groupWatch?.cancel());
-    // A reply goes on without the page (engine T24) and is picked up when it
-    // opens again; a line being written into this page's box has nowhere to go.
+    // A reply goes on without the page and is picked up when it opens again;
+    // a line being written into this page's box has nowhere to go.
     if (_running && _drafting) _tavern.stop(widget.chatId);
     // Its lines are not read on after the story is left (providers change after the tree settles).
     final readAloud = _readAloud;
     scheduleMicrotask(() => readAloud.stopWhere((id) => id.startsWith('tavern:')));
     unawaited(_turn?.cancel());
     _stream.dispose();
-    _live.removeListener(_feedCanvas);
+    _live.removeListener(_feedCanvasOnBeat);
+    _live.removeListener(_feelBeat);
+    _canvasBeat?.cancel();
     _live.dispose();
+    _canvasDraftSource = null;
+    _canvasStream.value = null;
     _canvasStream.dispose();
     unawaited(_calls?.close());
     _stopThinking();
@@ -362,6 +633,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     _input.dispose();
     _focus.dispose();
     _scrolled.dispose();
+    _shaded.dispose();
     _readingBack.dispose();
     _transcript.dispose();
     _immersive.dispose();
@@ -378,18 +650,38 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// A full window came back: there may be older ones.
   bool _hasOlder = false;
   bool _loadingOlder = false;
+  int _pathRevision = 0;
+  int _shownPath = -1;
 
-  Future<void> _reload() async {
+  /// [whole]: read the whole window even while a reply is written (an edit
+  /// further back than the newest page).
+  Future<void> _reload({bool whole = false}) async {
     final window = _window;
-    final messages = await _tavern.path(widget.chatId, limit: window);
-    if (!mounted) return;
+    final revision = _pathRevision;
+    // While a reply is written (kept every half second), the newest page
+    // tells whether anything besides it changed: the whole window, hundreds
+    // of messages once scrolled back, is not read again twice a second. What
+    // changed further back is read when the reply is done.
+    final loaded = _messages;
+    if (!whole && _running && loaded != null && loaded.length > _page && (loaded.length >= window || !_hasOlder)) {
+      final newest = await _tavern.path(widget.chatId, limit: _page);
+      if (!mounted) return;
+      if (_sameBesides(loaded.sublist(loaded.length - _page), newest, _streamNode)) return;
+    }
+    // One extra row distinguishes a complete window from an exact multiple of a page.
+    final path = await _tavern.path(widget.chatId, limit: window + 1);
+    if (!mounted || window != _window || revision != _pathRevision) return;
+    final hasOlder = path.length > window;
+    final messages = hasOlder ? path.sublist(path.length - window) : path;
     // The engine keeps the reply being written every half second; that one
     // is drawn from the stream, so the rest staying as they were is nothing
     // to draw again.
-    final hasOlder = messages.length >= window;
     if (_running && _sameBesides(_messages, messages, _streamNode) && hasOlder == _hasOlder) return;
+    ref.read(tavernDisplayDepthsProvider(widget.chatId).notifier).update(messages);
+    if (!_canvasOn) _pruneCanvasHtml();
     setState(() {
       _messages = messages;
+      _shownPath = revision;
       _hasOlder = hasOlder;
     });
     unawaited(_readPinned());
@@ -401,7 +693,9 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       final (a, b) = (old[i], next[i]);
       if (a.nodeId != b.nodeId) return false;
       if (a.nodeId == streaming) continue;
-      if (a.text != b.text ||
+      if (a.speaker != b.speaker ||
+          a.role != b.role ||
+          a.text != b.text ||
           a.reasoning != b.reasoning ||
           a.hidden != b.hidden ||
           a.siblingIndex != b.siblingIndex ||
@@ -412,8 +706,59 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     return true;
   }
 
-  /// The state the card pins, for the header's line (engine T17); none when
-  /// it pins nothing or the state cannot be read.
+  /// The transcript's rows (by key) as last built, in order; null before the
+  /// story first showed. A row not among them that turns up at the newest
+  /// end has arrived and fades in, once; what was there on opening, and
+  /// older pages loaded on the way back, just are.
+  List<String>? _lastRows;
+
+  /// More new rows at once than a line and its reply (and a chapter's start)
+  /// is not an arrival but another branch: it shows at once.
+  static const _arrivalMost = 3;
+
+  /// A reply is being continued and its turn has not said which yet: the
+  /// pending row standing in for it is no arrival.
+  bool _continuing = false;
+
+  /// The reply this page's turn wrote: it was on screen as it was written, so
+  /// its stored row goes on from that, however many builds came between.
+  String? _streamed;
+
+  /// The rows arriving in this build of [keys]: true for one that took
+  /// another message's place (an alternative switched to), which only fades; false
+  /// for a new one, which also rises. A row that goes on with what was
+  /// already on screen (the reply being written, then written) is not
+  /// among them.
+  Map<String, bool> _arrivals(List<String> keys) {
+    final last = _lastRows;
+    _lastRows = keys;
+    final streamed = _streamed;
+    // Its stored row is drawn: from here on it is a reply like any other.
+    if (streamed != null && keys.contains(streamed)) _streamed = null;
+    // Only an unseen suffix can arrive. With the same last row there is
+    // no suffix to check, even if older rows changed during this build.
+    if (last == null || keys.isEmpty || (last.isNotEmpty && last.last == keys.last)) return const {};
+    final before = last.toSet();
+    var start = keys.length;
+    while (start > 0 && !before.contains(keys[start - 1])) {
+      start--;
+    }
+    if (start == keys.length || keys.length - start > _arrivalMost) return const {};
+    final now = keys.toSet();
+    return {
+      for (var i = start; i < keys.length; i++)
+        // A reply being written goes on from the pending row, or from itself
+        // when it is continued; a written reply goes on from its stream row.
+        if (!(keys[i] == 'stream-pending' && _continuing) &&
+            !(keys[i].startsWith('stream-')
+                ? before.contains('stream-pending') || before.contains(keys[i].substring('stream-'.length))
+                : before.contains('stream-${keys[i]}') || keys[i] == streamed))
+          keys[i]: i < last.length && !last[i].startsWith('stream-') && !now.contains(last[i]),
+    };
+  }
+
+  /// The state the card pins, for the header's line; none when it pins nothing
+  /// or the state cannot be read.
   String? _pinned;
 
   Future<void> _readPinned() async {
@@ -470,22 +815,50 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
 
   /// Near the oldest loaded message: load another page before it.
   Future<void> _loadOlder() async {
-    if (!_hasOlder || _loadingOlder) return;
-    setState(() {
-      _loadingOlder = true;
-      _window += _page;
-    });
-    await _reload();
-    if (mounted) setState(() => _loadingOlder = false);
+    final shown = _messages;
+    if (!_hasOlder || _loadingOlder || shown == null || shown.isEmpty) return;
+    final window = _window;
+    var expanded = false;
+    setState(() => _loadingOlder = true);
+    try {
+      List<TavernMessage>? earlier;
+      try {
+        earlier = await _tavern.path(widget.chatId, beforeNodeId: shown.first.nodeId, limit: _page + 1);
+      } on StateError {
+        // A branch change can remove the cursor while this request is in flight.
+      }
+      if (!mounted || _window != window) return;
+      _window = window + _page;
+      expanded = true;
+      if (earlier == null || _shownPath != _pathRevision || !identical(shown, _messages)) {
+        await _reload(whole: true);
+        return;
+      }
+      final extra = earlier.length > _page;
+      final page = extra ? earlier.sublist(earlier.length - _page) : earlier;
+      setState(() {
+        _messages = [...page, ...shown];
+        _hasOlder = extra;
+      });
+    } catch (_) {
+      if (expanded && _window == window + _page) _window = window;
+      if (mounted) ScaffoldMessenger.maybeOf(context)?.showBriefNotice(context.l10n.stateChatEarlierHistoryFailed);
+    } finally {
+      if (mounted) setState(() => _loadingOlder = false);
+    }
   }
 
-  void _run(Stream<TavernEvent> Function() start, {String? draft, bool rejoin = false}) {
+  void _run(Stream<TavernEvent> Function() start, {String? draft, bool rejoin = false, bool continuing = false}) {
     // A rejoin still listening for nothing must not end this turn when it closes.
     unawaited(_turn?.cancel());
+    _waitingMvuDraft = null;
+    _waitingMvuReply = false;
     _immersive.value = false;
     _rejoining = rejoin;
+    _continuing = continuing;
     if (!rejoin) {
       setState(() {
+        _vnFollowRequest++;
         _error = null;
         _action = null;
         _streamNode = null;
@@ -529,7 +902,12 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           case TavernToolActivity():
             _refreshTools();
           case TavernTurnStarted(:final message):
+            _continuing = false;
+            _streamed = message.nodeId;
             setState(() => _streamNode = message.nodeId);
+            // Continuing a reply: it starts from what the reply already says.
+            _stream.value = (text: message.text, reasoning: message.reasoning ?? '');
+            _live.text = message.text;
             unawaited(_reload());
           case TavernTextDelta(:final nodeId, :final text):
             _adopt(nodeId);
@@ -556,7 +934,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                   calm: true,
                   action: (
                     label: l10n.tavernContinueReply,
-                    onPressed: () => _run(() => _tavern.continueReply(widget.chatId, message.nodeId)),
+                    onPressed: () => _runReply(message.nodeId, continuing: true),
                   ),
                 );
               case 'content_filter':
@@ -565,7 +943,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                   calm: true,
                   action: (
                     label: l10n.tavernRegenerate,
-                    onPressed: () => _run(() => _tavern.regenerate(widget.chatId, message.nodeId)),
+                    onPressed: () => _runReply(message.nodeId),
                   ),
                 );
               default:
@@ -583,7 +961,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               error: _failureText(kind, detail, toolFailureCode),
               action: switch (kind) {
                 // Trying again cannot help until the key is there.
-                TavernFailure.noKey ||
+                TavernFailure.noKey => (label: l10n.commonSettings, onPressed: _openMissingKey),
                 TavernFailure.badKey => (label: l10n.commonSettings, onPressed: _openKeySettings),
                 // Nothing stored: the line is back in the composer, send it
                 // again. Half a reply: write that reply again.
@@ -591,8 +969,8 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                   label: l10n.commonRetry,
                   onPressed: switch (partial) {
                     null when draft != null => _send,
-                    final p? => () => _run(() => _tavern.regenerate(widget.chatId, p.nodeId)),
-                    null => () => _run(start),
+                    final p? => () => _runReply(p.nodeId),
+                    null => () => _run(start, continuing: continuing),
                   },
                 ),
               },
@@ -614,8 +992,8 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     );
   }
 
-  /// A reply left running when the page was last closed (engine T24), or a
-  /// group's batch (P2): picked up as it is now.
+  /// A reply or group batch left running when the page was last closed: picked
+  /// up as it is now.
   Future<void> _rejoin() async {
     TavernGroupChat? group;
     try {
@@ -632,15 +1010,16 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
   }
 
-  /// A group's batch (engine P2 125): the outer events say who speaks and who
-  /// follows; each member's own turn streams as a reply does, one after the
-  /// other; the batch ends once, at its Finished.
+  /// A group's batch: the outer events say who speaks and who follows; each
+  /// member's own turn streams as a reply does, one after the other; the batch
+  /// ends once, at its Finished.
   void _runGroup(Stream<TavernGroupEvent> Function() start, {String? draft, bool rejoin = false}) {
     unawaited(_turn?.cancel());
     _immersive.value = false;
     _rejoining = rejoin;
     if (!rejoin) {
       setState(() {
+        _vnFollowRequest++;
         _error = null;
         _action = null;
         _streamNode = null;
@@ -740,7 +1119,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                 _finish(
                   error: _failureText(kind, detail, code),
                   action: switch (kind) {
-                    TavernFailure.noKey ||
+                    TavernFailure.noKey => (label: l10n.commonSettings, onPressed: _openMissingKey),
                     TavernFailure.badKey => (label: l10n.commonSettings, onPressed: _openKeySettings),
                     // Kept: the group goes on from it. Not kept: send it again.
                     _ => (
@@ -773,20 +1152,23 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   void _speak(String characterId) {
     if (_running) return;
     if (_tavern is! TavernPreview && ref.read(tavernNeedsKeyProvider)) {
-      _openKeySettings();
+      unawaited(_openModelSetup());
       return;
     }
-    unawaited(HapticFeedback.selectionClick());
+    Feel.tick();
     final text = _input.text;
     _input.clear();
-    _countMessage();
+    _countMessage(said: text.trim().isNotEmpty);
     _runGroup(() => _tavern.sendGroup(widget.chatId, text, speakerCharacterId: characterId), draft: text);
   }
 
-  /// Anonymous usage statistics (lib/usage/usage_stats.dart): one more
-  /// message the person sent here. Not in the preview.
-  void _countMessage() {
-    if (_tavern is! TavernPreview) ref.read(usageStatsProvider.notifier).count(UsageCount.tavern);
+  /// One more message the person sent here: in the anonymous usage statistics
+  /// (lib/usage/usage_stats.dart), and in today's square of 过去一年的对话 when
+  /// they [said] something. Not in the preview.
+  void _countMessage({required bool said}) {
+    if (_tavern is TavernPreview) return;
+    ref.read(usageStatsProvider.notifier).count(UsageCount.tavern);
+    if (said) ref.read(talkDaysProvider.notifier).count();
   }
 
   /// The tokens [message]'s provider reported, when it did; never estimated.
@@ -845,6 +1227,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
 
   /// The reply's node, once known: the page places the reply by it.
   void _adopt(String nodeId) {
+    _streamed = nodeId;
     if (_streamNode == null) setState(() => _streamNode = nodeId);
   }
 
@@ -854,7 +1237,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
 
   /// 记住 / 不用 on what a reply proposed to remember: as the proposal is
   /// now (its version, its context), under a new decision id, kept before it
-  /// is sent (STAGE1-APP-INTEGRATION §5.2).
+  /// is sent.
   Future<void> _decide(TavernMemoryProposalSnapshot proposal, TavernMemoryDecision decision) async {
     if (proposal.workflow != 'pending_confirmation' || !proposal.eligible) return;
     // A second tap while the first is out would replace the kept decision.
@@ -911,8 +1294,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   }
 
   /// What went wrong, as the player reads it. A tool's failure says which
-  /// ([toolCode], STAGE1-APP-INTEGRATION §3.2); one not known here, or none,
-  /// falls back to the detail as it came.
+  /// ([toolCode]); one not known here, or none, falls back to the raw detail.
   String _failureText(TavernFailure kind, String? detail, [String? toolCode]) {
     final l10n = context.l10n;
     return switch (kind) {
@@ -938,7 +1320,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   }
 
   void _send() {
-    if (_running) return;
+    if (_running || _helperBusy) return;
     _quietTavern();
     // A slash command (/sys, /send: no model, so no key needed).
     final slash = tavernSlashOf(_input.text);
@@ -948,7 +1330,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
     // No key yet: the line would only fail. Keep it, and go and add one.
     if (_tavern is! TavernPreview && ref.read(tavernNeedsKeyProvider)) {
-      _openKeySettings();
+      unawaited(_openModelSetup());
       return;
     }
     if (slash != null) {
@@ -957,13 +1339,17 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     }
     final text = _input.text;
     _input.clear();
-    _countMessage();
+    _sendDraft(text);
+  }
+
+  void _sendDraft(String text) {
     // A group: the line goes to all of them, who answer in turn.
     if (_groupChat) {
+      _countMessage(said: text.trim().isNotEmpty);
       _runGroup(() => _tavern.sendGroup(widget.chatId, text), draft: text);
       return;
     }
-    _run(() => _afterMvu(() => _tavern.send(widget.chatId, text)), draft: text);
+    _run(() => _sendAfterMvu(text), draft: text);
   }
 
   /// /continue, /regen, /imp: as the message menu and 帮我写 do them, on the
@@ -981,15 +1367,30 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     _input.clear();
     switch (command) {
       case TavernSlash.continueReply:
-        _run(() => _tavern.continueReply(widget.chatId, last.nodeId));
+        _runReply(last.nodeId, continuing: true);
       case TavernSlash.regenerate:
-        _run(() => _tavern.regenerate(widget.chatId, last.nodeId));
+        _runReply(last.nodeId);
       case TavernSlash.narrate || TavernSlash.sendOnly || TavernSlash.impersonate:
         break;
     }
   }
 
-  void _stop() => _tavern.stop(widget.chatId);
+  /// Stop, as ST's button: the reply, and the scripts' generations that are
+  /// not silent (silent ones go on).
+  void _stop() {
+    if (_waitingMvuDraft case final draft?) {
+      _waitingMvuDraft = null;
+      if (_input.text.isEmpty) _input.text = draft;
+      _finish();
+    } else if (_waitingMvuReply) {
+      _waitingMvuReply = false;
+      _finish();
+    }
+    _tavern.stop(widget.chatId);
+    if (_tavern.scripts case final TavernHelperGenerationControl helper) {
+      unawaited(helper.stopNonSilentHelperGenerations());
+    }
+  }
 
   /// One of the director's suggestions, into the box to change and send (or
   /// not); never sent for you.
@@ -1012,8 +1413,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     _focus.requestFocus();
   }
 
-  /// The line in the box, sent another way (engine T16): into the story
-  /// with no reply, or as narration.
+  /// The line in the box, sent into the story with no reply, or as narration.
   Future<void> _sendOptions() async {
     final l10n = context.l10n;
     final narrate = await showAppSheet<bool>(
@@ -1021,22 +1421,22 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       builder: (sheet) => SafeArea(
         top: false,
         child: SheetGroup(
-          margin: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+          margin: _sheetMargin,
           children: [
             SettingsTile(
               key: const ValueKey('tavern-send-only'),
               icon: AppIcons.send,
               tinted: false,
+              chevron: false,
               title: l10n.tavernSendOnly,
-              subtitle: l10n.tavernSendOnlySubtitle,
               onTap: () => Navigator.of(sheet).pop(false),
             ),
             SettingsTile(
               key: const ValueKey('tavern-narrate'),
               icon: AppIcons.quote,
               tinted: false,
+              chevron: false,
               title: l10n.tavernNarrate,
-              subtitle: l10n.tavernNarrateSubtitle,
               onTap: () => Navigator.of(sheet).pop(true),
             ),
           ],
@@ -1052,6 +1452,9 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   Future<void> _sendAside(String text, {required bool narrate}) async {
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.of(context);
+    // Yours with no reply still counts in 过去一年的对话, even if the page has
+    // gone by the time it is kept; narration isn't a turn.
+    final talk = narrate || _tavern is TavernPreview ? null : ref.read(talkDaysProvider.notifier);
     _input.clear();
     try {
       if (narrate) {
@@ -1065,27 +1468,31 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       messenger.showBriefNotice(l10n.tavernSendFailed);
       return;
     }
+    talk?.count();
+    if (!mounted) return;
+    _vnFollowRequest++;
     unawaited(_reload());
   }
 
   /// A quick reply sends as it is; on failure it waits in the box.
   /// A card script's button: pressed in the page, where the script listens
   /// for it (eventOn(getButtonEvent(name))).
-  void _pressScriptButton(String scriptId, String name) {
-    unawaited(HapticFeedback.selectionClick());
+  void _pressScriptButton(String key, String name) {
+    Feel.tick();
     final deliver = _canvasCalls.deliver;
-    if (deliver != null) unawaited(deliver({'kind': 'button', 'scriptId': scriptId, 'name': name}));
+    if (deliver == null) return;
+    // One a script put in ST's places for buttons: clicked there.
+    if (key.startsWith(tavernHostButtonPrefix)) {
+      unawaited(deliver({'kind': 'press', 'id': key.substring(tavernHostButtonPrefix.length)}));
+      return;
+    }
+    unawaited(deliver({'kind': 'button', 'key': key, 'name': name}));
   }
 
   void _sendQuick(String text) {
     if (_running) return;
-    unawaited(HapticFeedback.selectionClick());
-    _countMessage();
-    if (_groupChat) {
-      _runGroup(() => _tavern.sendGroup(widget.chatId, text), draft: text);
-      return;
-    }
-    _run(() => _afterMvu(() => _tavern.send(widget.chatId, text)), draft: text);
+    Feel.tick();
+    _sendDraft(text);
   }
 
   /// Long-press: the quick reply goes into the box to change first.
@@ -1103,7 +1510,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         child: SingleChildScrollView(
           child: SheetGroup(
             title: l10n.tavernQuickReplies,
-            margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            margin: _sheetMargin,
             children: [
               for (final (i, reply) in replies.indexed)
                 SettingsTile(
@@ -1147,12 +1554,26 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     _focus.requestFocus();
   }
 
+  void _runReply(String nodeId, {bool continuing = false}) {
+    Stream<TavernEvent> start() => continuing
+        ? _tavern.continueReply(widget.chatId, nodeId)
+        : _tavern.regenerate(widget.chatId, nodeId);
+    _run(() {
+      if (_groupChat || _mvuOn == null || _mvuSettled) return start();
+      _waitingMvuReply = true;
+      return _afterMvu(() {
+        _waitingMvuReply = false;
+        return start();
+      });
+    }, continuing: continuing);
+  }
+
   /// 接着写: the newest reply goes on from where it stopped.
   void _continueLast() {
     final last = _messages?.lastOrNull;
     if (_running || last == null || last.role != TavernRole.character) return;
-    unawaited(HapticFeedback.selectionClick());
-    _run(() => _tavern.continueReply(widget.chatId, last.nodeId));
+    Feel.tick();
+    _runReply(last.nodeId, continuing: true);
   }
 
   /// 掷骰: what came up joins whatever is in the box, on a line of its own.
@@ -1172,7 +1593,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// sent or stored; edit it, then send. Stop keeps what has arrived.
   void _impersonate() {
     if (_running) return;
-    unawaited(HapticFeedback.selectionClick());
+    Feel.tick();
     _setDraft('');
     setState(() {
       _error = null;
@@ -1223,7 +1644,8 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       };
       _action = switch (failure?.$1) {
         null => null,
-        TavernFailure.noKey || TavernFailure.badKey => (label: l10n.commonSettings, onPressed: _openKeySettings),
+        TavernFailure.noKey => (label: l10n.commonSettings, onPressed: _openMissingKey),
+        TavernFailure.badKey => (label: l10n.commonSettings, onPressed: _openKeySettings),
         _ => (label: l10n.commonRetry, onPressed: _impersonate),
       };
     });
@@ -1233,6 +1655,11 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   /// Where the DeepSeek key is set (as 酒馆设置 opens it); the line waits in
   /// the composer.
   /// Where the key in use is set: the app's DeepSeek key, or the channel's own.
+  /// A key that isn't there: on DeepSeek's own channel, a key or a channel of one's own; on an
+  /// added channel, that channel's page.
+  void _openMissingKey() =>
+      ref.read(tavernSettingsProvider).activeChannel == null ? unawaited(_openModelSetup()) : _openKeySettings();
+
   void _openKeySettings() => unawaited(
     Navigator.of(context).push(switch (ref.read(tavernSettingsProvider).activeChannel) {
       final channel? => TavernChannelEditPage.route(channel),
@@ -1244,10 +1671,10 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
     if (_running) return;
     final index = message.siblingIndex + delta;
     if (index >= message.siblingCount) {
-      _run(() => _tavern.regenerate(widget.chatId, message.nodeId));
+      _runReply(message.nodeId);
       return;
     }
-    unawaited(HapticFeedback.selectionClick());
+    Feel.tick();
     final messages = _messages ?? const <TavernMessage>[];
     final later = messages.indexWhere((m) => m.nodeId == message.nodeId) < messages.length - 1;
     final l10n = context.l10n;
@@ -1279,6 +1706,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           icon: icon,
           tinted: false,
           danger: danger,
+          chevron: false,
           title: title,
           onTap: () => Navigator.of(sheet).pop(action),
         );
@@ -1287,7 +1715,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           top: false,
           child: SingleChildScrollView(
             child: SheetGroup(
-              margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+              margin: _sheetMargin,
               children: [
                 row(_MessageAction.copy, AppIcons.copy, l10n.commonCopy),
                 if (character)
@@ -1305,7 +1733,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                 if (character && last)
                   row(_MessageAction.continueReply, AppIcons.continueReply, l10n.tavernContinueReply),
                 if (character) row(_MessageAction.inspect, AppIcons.code, l10n.tavernInspectMenu),
-                // Back to here, what came after kept as a branch (engine T16 selectNode).
+                // Back to here, keeping later messages as a branch (selectNode).
                 if (_messages?.lastOrNull?.nodeId != message.nodeId)
                   row(_MessageAction.branchHere, AppIcons.fork, l10n.tavernBranchHere),
                 if (message.hidden)
@@ -1325,11 +1753,22 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       case _MessageAction.copy:
         await Clipboard.setData(ClipboardData(text: message.text));
       case _MessageAction.readAloud:
+        if (reading) {
+          // Honor the stop action that was shown, even if playback has moved.
+          if (_readAsk?.id == readId) _readAsk = null;
+          _readAloud.stopWhere((id) => id == readId);
+          return;
+        }
         // What the bubble shows (through the display regex), not what is stored.
-        final ask = ++_readAsk;
-        final shown = await _tavern.displayText(widget.chatId, nodeId: message.nodeId, text: message.text);
-        if (!mounted || ask != _readAsk) return;
-        readAloudReply(context, readId, tavernStripMarkers(shown.superseded ? message.text : shown.text));
+        final ask = (id: readId, token: Object());
+        _readAsk = ask;
+        try {
+          final shown = await _tavern.displayText(widget.chatId, nodeId: message.nodeId, text: message.text);
+          if (!mounted || ask != _readAsk) return;
+          readAloudReply(context, readId, tavernStripMarkers(shown.superseded ? message.text : shown.text));
+        } finally {
+          if (_readAsk == ask) _readAsk = null;
+        }
       case _MessageAction.edit:
         await _edit(message);
       case _MessageAction.bookmark:
@@ -1337,9 +1776,9 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         final now = await ref.read(tavernBookmarksProvider(widget.chatId).notifier).toggle(message);
         messenger?.showBriefNotice(now ? l10n.tavernBookmarkAdded : l10n.tavernBookmarkRemoved);
       case _MessageAction.regenerate:
-        if (!_running) _run(() => _tavern.regenerate(widget.chatId, message.nodeId));
+        if (!_running) _runReply(message.nodeId);
       case _MessageAction.continueReply:
-        if (!_running) _run(() => _tavern.continueReply(widget.chatId, message.nodeId));
+        if (!_running) _runReply(message.nodeId, continuing: true);
       case _MessageAction.inspect:
         await Navigator.of(context).push(TavernInspectorPage.route(widget.chatId, nodeId: message.nodeId));
       case _MessageAction.branchHere:
@@ -1364,8 +1803,8 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       case _MessageAction.hide:
         if (!_running) await _tavern.setHidden(widget.chatId, message.nodeId, !message.hidden);
       case _MessageAction.deleteOne:
-        // Only this one, for good (engine T16): what came after it stays,
-        // joined to the message before. No undo, so ask first.
+        // Only this one, for good: what came after it stays, joined to the
+        // message before. No undo, so ask first.
         if (_running) return;
         final l10n = context.l10n;
         final ok = await confirmTavernDelete(
@@ -1374,11 +1813,12 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           message: l10n.tavernDeleteOneMessage,
         );
         if (ok && mounted && !_running) {
+          Feel.thud();
           await _tavern.deleteMessage(widget.chatId, message.nodeId);
         }
       case _MessageAction.delete:
-        // Gone at once, with 撤销 for a while (engine T24: hidden until the
-        // library is next opened); [tavernDeleteAskFrom] or more ask first.
+        // Gone at once, with 撤销 for a while (hidden until the library is next
+        // opened); [tavernDeleteAskFrom] or more ask first.
         if (_running) return;
         final at = _messages?.indexWhere((m) => m.nodeId == message.nodeId) ?? -1;
         final count = at < 0 ? 1 : _messages!.length - at;
@@ -1392,6 +1832,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
           );
           if (!ok || !mounted || _running) return;
         }
+        Feel.thud();
         final token = await _tavern.deleteFrom(widget.chatId, message.nodeId);
         messenger.showUndoNotice(
           l10n.tavernDeletedCount(count),
@@ -1442,7 +1883,10 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   Future<void> _edit(TavernMessage message) async {
     final speaker = message.role == TavernRole.user ? context.l10n.tavernYou : message.speaker;
     final text = await Navigator.of(context).push(TavernMessageEditPage.route(speaker: speaker, text: message.text));
-    if (text != null && text != message.text && mounted) await _tavern.edit(widget.chatId, message.nodeId, text);
+    if (text == null || text == message.text || !mounted) return;
+    await _tavern.edit(widget.chatId, message.nodeId, text);
+    // While a reply is written the newest page alone is read back; this one may be older.
+    if (mounted && _running) await _reload(whole: true);
   }
 
   @override
@@ -1491,6 +1935,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         characterId != null &&
         ref.watch(tavernSettingsProvider.select((s) => s.cardTheme)) &&
         !ref.watch(tavernCharacterDetailProvider(characterId).select((d) => d.hasValue || d.hasError));
+    ref.watch(tavernDisplayDepthsProvider(widget.chatId).notifier);
     final messages = themePending ? null : _messages;
     final (String status, StatusTone tone) = switch (()) {
       // A group: who speaks now, and who follows.
@@ -1513,52 +1958,93 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
 
     final shown = messages ?? const <TavernMessage>[];
     final marked = {for (final b in ref.watch(tavernBookmarksProvider(widget.chatId))) b.nodeId};
-    final rows = <Widget>[
-      for (final (i, m) in shown.indexed) ...[
-        // 小说: a long pause in the story starts a chapter, marked with when.
-        if (novel && i > 0 && m.at.difference(shown[i - 1].at) >= tavernChapterGap)
-          TavernChapterBreak(key: ValueKey('tavern-chapter-${m.nodeId}'), at: m.at),
-        if (m.nodeId == _streamNode)
+    // The character's own way to show the card (角色页 › 配置), else 酒馆设置's;
+    // a group follows the settings.
+    final render = characterId == null || _groupChat ? null : ref.watch(tavernCharacterRenderProvider(characterId));
+    // 整页画布 (a trial, 酒馆设置): the story in one web page; not for 视觉小说.
+    final canvas =
+        layout != TavernLayout.visualNovel &&
+        (render == null ? ref.watch(tavernSettingsProvider.select((s) => s.canvas)) : render == TavernRender.canvas);
+    final nativeRows = !canvas && layout != TavernLayout.visualNovel;
+    final rows = <Widget>[];
+    // Every mode remembers the same transcript keys so switching back does
+    // not animate old rows. Only the native transcript uses the row widgets.
+    final rowKeys = <String>[];
+    var streamInPath = false;
+    for (final (i, m) in shown.indexed) {
+      if (novel && i > 0 && m.at.difference(shown[i - 1].at) >= tavernChapterGap) {
+        final chapter = 'tavern-chapter-${m.nodeId}';
+        rowKeys.add(chapter);
+        if (nativeRows) rows.add(TavernChapterBreak(key: ValueKey(chapter), at: m.at));
+      }
+      final streaming = m.nodeId == _streamNode;
+      final key = streaming ? 'stream-${m.nodeId}' : m.nodeId;
+      rowKeys.add(key);
+      if (streaming) streamInPath = true;
+      if (!nativeRows) continue;
+      rows.add(
+        streaming
+            ? _StreamingReply(
+                key: ValueKey(key),
+                stream: _stream,
+                live: _live,
+                thinking: _thinking,
+                indent: indent,
+                speaker: group != null && !novel ? m.speaker : null,
+                lead: name,
+              )
+            : _MessageRow(
+                chatId: widget.chatId,
+                key: ValueKey(key),
+                message: m,
+                last: m.nodeId == lastCharacter,
+                busy: _running,
+                onMenu: () => unawaited(_menu(m, last: m.nodeId == lastCharacter)),
+                onSibling: (delta) => unawaited(_sibling(m, delta)),
+                novel: novel,
+                indent: indent,
+                showUsage: showUsage,
+                lead: name,
+                bookmarked: marked.contains(m.nodeId),
+                showName: group != null,
+                tools: toolTurns[m.nodeId] ?? const [],
+                onDecide: _decide,
+                onRetryDecision: _submitDecision,
+              ),
+      );
+    }
+    if (_running && !streamInPath) {
+      const pending = 'stream-pending';
+      rowKeys.add(pending);
+      if (nativeRows) {
+        rows.add(
           _StreamingReply(
-            key: ValueKey('stream-${m.nodeId}'),
+            key: const ValueKey(pending),
             stream: _stream,
             live: _live,
             thinking: _thinking,
             indent: indent,
-            speaker: group != null && !novel ? m.speaker : null,
+            speaker: group != null && !novel ? writer : null,
             lead: name,
-          )
-        else
-          _MessageRow(
-            chatId: widget.chatId,
-            key: ValueKey(m.nodeId),
-            message: m,
-            last: m.nodeId == lastCharacter,
-            busy: _running,
-            onMenu: () => unawaited(_menu(m, last: m.nodeId == lastCharacter)),
-            onSibling: (delta) => unawaited(_sibling(m, delta)),
-            novel: novel,
-            indent: indent,
-            showUsage: showUsage,
-            lead: name,
-            bookmarked: marked.contains(m.nodeId),
-            showName: group != null,
-            tools: toolTurns[m.nodeId] ?? const [],
-            onDecide: _decide,
-            onRetryDecision: _submitDecision,
           ),
-      ],
-      if (_running && (_streamNode == null || !(messages?.any((m) => m.nodeId == _streamNode) ?? false)))
-        _StreamingReply(
-          key: const ValueKey('stream-pending'),
-          stream: _stream,
-          live: _live,
-          thinking: _thinking,
-          indent: indent,
-          speaker: group != null && !novel ? writer : null,
-          lead: name,
-        ),
-    ];
+        );
+      }
+    }
+    final arriving = messages == null ? const <String, bool>{} : _arrivals(rowKeys);
+    final arrivalOrder = arriving.keys.toList();
+    Widget arrive(Widget row, Widget shown) {
+      final key = (row.key! as ValueKey<String>).value;
+      final swapped = arriving[key];
+      final swap = swapped ?? false;
+      return TavernArrive(
+        enabled: swapped != null,
+        index: arrivalOrder.indexOf(key),
+        duration: swap ? AppMotion.quick : AppMotion.standard,
+        curve: swap ? AppMotion.std : AppMotion.enter,
+        offset: swap ? 0 : AppMotion.rise,
+        child: shown,
+      );
+    }
 
     // Read here, not in the 视觉小说 builder below, which reruns on every
     // piece of the reply.
@@ -1568,21 +2054,16 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         ? null
         : ref.watch(tavernLive2dProvider(characterId)).value;
     final revealRate = ref.watch(tavernSettingsProvider.select((s) => s.textSpeed.charactersPerSecond));
-    // The character's own way to show the card (角色页 › 配置), else 酒馆设置's;
-    // a group follows the settings.
-    final render = characterId == null || _groupChat ? null : ref.watch(tavernCharacterRenderProvider(characterId));
-    // 整页画布 (a trial, 酒馆设置): the story in one web page; not for 视觉小说.
-    final canvas =
-        layout != TavernLayout.visualNovel &&
-        (render == null ? ref.watch(tavernSettingsProvider.select((s) => s.canvas)) : render == TavernRender.canvas);
     final islands = render == null
         ? ref.watch(tavernSettingsProvider.select((s) => s.islands))
         : render != TavernRender.text;
+    // The path may have changed before this first non-canvas build.
+    if (_canvasOn && !canvas) _pruneCanvasHtml();
     _canvasOn = canvas;
     _canvasSpeaker = name;
     _canvasNames = names;
     _canvasCharacter = _groupChat ? null : characterId;
-    if (canvas) _feedCanvas();
+    if (canvas || _canvasDraftSource != null) _feedCanvas();
     // A card that uses MVU: its variables kept by the engine in this chat,
     // whichever way the story is shown.
     if (!_mvuAsked && !_groupChat && characterId != null) {
@@ -1592,18 +2073,11 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         if (tavernUsesMvu(card.value)) _mvuOn = _turnOnMvu();
       }
     }
-    // The buttons the card's own scripts show: only where those scripts run
-    // (the canvas, scripts on, one character).
-    final scriptCharacter = _canvasCharacter;
-    // A script that changed its buttons (replaceScriptButtons…) shows those.
-    final live = _calls?.liveButtons.value ?? const <String, List<String>>{};
-    final scriptButtons =
-        canvas && scriptCharacter != null && !ref.watch(tavernSettingsProvider.select((s) => s.islandNoScripts))
-        ? [
-            for (final s in ref.watch(tavernCardScriptsProvider(scriptCharacter)).value ?? const <TavernCardScript>[])
-              for (final b in live[s.id] ?? s.buttons) (s.id, b),
-          ]
-        : const <(String, String)>[];
+    // Script buttons belong to the canvas while its scripts run. The tray reads their current labels.
+    final buttonScripts = canvas && !ref.watch(tavernSettingsProvider.select((s) => s.islandNoScripts))
+        ? ref.watch(tavernChatScriptsProvider((widget.chatId, _canvasCharacter))).value?.scripts ??
+              const <TavernRunnableScript>[]
+        : null;
     // The card's own scripts, where they wait on 整页画布 being on (off, and
     // not 视觉小说, which has no canvas): said over the composer with the way
     // to turn it on, until put away for this card. Not where the player chose
@@ -1613,16 +2087,57 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
         hintCharacter != null &&
             !ref.watch(tavernSettingsProvider.select((s) => s.islandNoScripts)) &&
             ref.watch(tavernScriptsHintOffProvider(hintCharacter)).value == false
-        ? (ref.watch(tavernCardScriptsProvider(hintCharacter)).value ?? const <TavernCardScript>[]).length
+        ? [
+            for (final s
+                in ref.watch(tavernChatScriptsProvider((widget.chatId, hintCharacter))).value?.scripts ??
+                    const <TavernRunnableScript>[])
+              if (s.owner.kind == TavernScriptOwnerKind.character) s,
+          ].length
         : 0;
     // The pages and the canvas read each message as shown, through the
-    // display regex; the bubble and novel rows ask for their own.
+    // display regex; the bubble and novel rows ask for their own. Newest
+    // first: the passes run in the order asked, and the newest are what the
+    // page and the canvas show first.
     final shownText = layout == TavernLayout.visualNovel || canvas
-        ? {
-            for (final m in messages ?? const <TavernMessage>[])
-              m.nodeId: ref.watch(tavernShownTextProvider((widget.chatId, m.nodeId, m.text))).value ?? m.text,
-          }
+        ? {for (final m in (messages ?? const <TavernMessage>[]).reversed) m.nodeId: _shownOf(m)}
         : const <String, String>{};
+    final vnPages = layout == TavernLayout.visualNovel
+        ? tavernLivePages(
+            messages ?? const [],
+            shown: (m) => shownText[m.nodeId] ?? m.text,
+            streamNode: _streamNode,
+            pending: _running
+                ? TavernMessage(
+                    nodeId: _streamNode ?? '',
+                    role: TavernRole.character,
+                    speaker: writer,
+                    speakerCharacterId: speaking,
+                    text: '',
+                    at: DateTime(0),
+                  )
+                : null,
+          )
+        : null;
+    // Each message's HTML made again only when its shown text changed.
+    final canvasEntries = <TavernCanvasEntry>[];
+    if (canvas) {
+      final made = <String, _CanvasText>{};
+      for (final (i, m) in (messages ?? const <TavernMessage>[]).indexed) {
+        if (_running && m.nodeId == _streamNode) continue;
+        final text = made[m.nodeId] = _canvasText(shownText[m.nodeId] ?? m.text, _canvasHtml[m.nodeId]);
+        canvasEntries.add(
+          TavernCanvasEntry(
+            mesid: i,
+            nodeId: m.nodeId,
+            name: tavernSpeaker(context, m),
+            isUser: m.role == TavernRole.user,
+            isSystem: m.role == TavernRole.narrator || m.role == TavernRole.system,
+            html: text.html,
+          ),
+        );
+      }
+      _canvasHtml = made;
+    }
 
     final cardPicture = cardTheme?.background;
     final scene =
@@ -1634,6 +2149,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
       turn: messages?.lastOrNull?.nodeId,
       topInset: topInset,
       characterId: characterId,
+      scriptsCharacterId: _canvasCharacter,
       name: name,
       busy: _running,
       onSuggest: _suggest,
@@ -1664,7 +2180,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
             title: name,
             status: status,
             tone: tone,
-            scrolledUnder: _scrolled,
+            scrolledUnder: canvas ? _shaded : _scrolled,
             // The title is the character's: its page; a group's, its settings.
             // The chat's own things are in 舞台 › 本局.
             onDetails: () {
@@ -1693,33 +2209,11 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               final String path => ref.watch(tavernCardFontProvider(path)).value,
               null => null,
             },
-            child: layout == TavernLayout.visualNovel
+            child: vnPages != null
                 ? ListenableBuilder(
                     listenable: _live,
                     builder: (context, _) => TavernVisualNovelView(
-                      pages: [
-                        ...tavernPages(
-                          messages ?? const [],
-                          streamNode: _streamNode,
-                          streamText: _live.shown,
-                          shown: (m) => shownText[m.nodeId] ?? m.text,
-                        ),
-                        if (_running &&
-                            _live.shown.isNotEmpty &&
-                            !(messages?.any((m) => m.nodeId == _streamNode) ?? false))
-                          TavernPage(
-                            TavernMessage(
-                              nodeId: _streamNode ?? '',
-                              role: TavernRole.character,
-                              speaker: writer,
-                              speakerCharacterId: speaking,
-                              text: '',
-                              at: DateTime(0),
-                            ),
-                            _live.shown,
-                            streaming: true,
-                          ),
-                      ],
+                      pages: vnPages(_live.shown),
                       name: name,
                       avatarPath: character?.avatarPath,
                       sprites: tavernSprites(character?.assets),
@@ -1741,6 +2235,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                       },
                       onPage: _cue,
                       onReadingBack: _vnReadingBack,
+                      followRequest: _vnFollowRequest,
                       revealRate: revealRate,
                       topInset: topInset,
                       onMenu: (m) => unawaited(_menu(m, last: m.nodeId == lastCharacter)),
@@ -1759,19 +2254,10 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                   )
                 : canvas
                 ? ref.watch(tavernCanvasBuilderProvider)(
-                    entries: [
-                      for (final (i, m) in (messages ?? const <TavernMessage>[]).indexed)
-                        if (!(_running && m.nodeId == _streamNode))
-                          TavernCanvasEntry(
-                            mesid: i,
-                            nodeId: m.nodeId,
-                            name: tavernSpeaker(context, m),
-                            isUser: m.role == TavernRole.user,
-                            isSystem: m.role == TavernRole.narrator || m.role == TavernRole.system,
-                            html: tavernStoryHtml(tavernStripMarkers(shownText[m.nodeId] ?? m.text)),
-                          ),
-                    ],
+                    topInset: topInset,
+                    entries: canvasEntries,
                     streaming: _canvasStream,
+                    onOlder: _hasOlder ? _loadOlder : null,
                     onMenu: (node) {
                       final m = messages?.where((m) => m.nodeId == node).firstOrNull;
                       if (m != null) unawaited(_menu(m, last: m.nodeId == lastCharacter));
@@ -1785,17 +2271,23 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                 : NotificationListener<Notification>(
                     onNotification: (n) {
                       final metrics = switch (n) {
-                        ScrollNotification(:final metrics) || ScrollMetricsNotification(:final metrics) => metrics,
+                        ScrollNotification(:final metrics, depth: 0) ||
+                        ScrollMetricsNotification(:final metrics, depth: 0) => metrics,
                         _ => null,
                       };
                       if (metrics != null && metrics.axis == Axis.vertical) {
-                        _scrolled.value = ((metrics.maxScrollExtent - metrics.pixels) / 24).clamp(0.0, 1.0);
+                        // Shaded whenever the story is longer than the screen, at either
+                        // end too: the oldest message sits close under the header and an
+                        // overscroll pulls the text under it.
+                        _scrolled.value = (metrics.maxScrollExtent / 24).clamp(0.0, 1.0);
                         _readingBack.value = metrics.pixels > 240;
                         if (n is ScrollNotification) {
                           if (novel) _immerse(n);
                           // The list runs newest first: what is left above is
                           // older. Only a scroll back asks for more.
-                          if (metrics.extentAfter < 600) unawaited(_loadOlder());
+                          // A scroll can end before the newly prepended rows have
+                          // been laid out. Its old extent belongs to the list drawn here.
+                          if (metrics.extentAfter < 600 && identical(shown, _messages)) unawaited(_loadOlder());
                         }
                       }
                       return false;
@@ -1804,30 +2296,38 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                       // A tap on the story brings the header and the box back.
                       behavior: HitTestBehavior.translucent,
                       onTap: () => _immersive.value = false,
-                      child: ListView(
-                        key: const ValueKey('tavern-transcript'),
-                        controller: _transcript,
-                        reverse: true,
-                        padding: EdgeInsets.fromLTRB(16, 12, 16, topInset + 8),
-                        children: [
-                          // Keyed by message: a new one below keeps each row's
-                          // state with its message, not with its place.
-                          for (final row in rows.reversed)
-                            Padding(
-                              key: row.key,
-                              padding: const EdgeInsets.symmetric(vertical: 6),
-                              // The message gone to, marked for a moment.
-                              child: _jumpTarget != null && row.key == ValueKey<String>(_jumpTarget!)
-                                  ? _JumpMark(key: _jumpKey, child: row)
-                                  : row,
-                            ),
-                          if (_hasOlder)
-                            const Padding(
-                              key: ValueKey('tavern-older'),
-                              padding: EdgeInsets.symmetric(vertical: 16),
-                              child: Center(child: QuietSpinner()),
-                            ),
-                        ],
+                      child: TavernIslandViewport(
+                        child: ListView(
+                          key: const ValueKey('tavern-transcript'),
+                          controller: _transcript,
+                          reverse: true,
+                          padding: EdgeInsets.fromLTRB(16, 12, 16, topInset + 8),
+                          children: [
+                            // Keyed by message: a new one below keeps each row's
+                            // state with its message, not with its place.
+                            for (final row in rows.reversed)
+                              Padding(
+                                key: row.key,
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                // A line just sent, a reply just begun: fades in
+                                // and rises a little, once. An alternative switched
+                                // to only fades in where the other was.
+                                child: arrive(
+                                  row,
+                                  // The message gone to, marked for a moment.
+                                  _jumpTarget != null && row.key == ValueKey<String>(_jumpTarget!)
+                                      ? _JumpMark(key: _jumpKey, child: row)
+                                      : row,
+                                ),
+                              ),
+                            if (_hasOlder)
+                              const Padding(
+                                key: ValueKey('tavern-older'),
+                                padding: EdgeInsets.symmetric(vertical: 16),
+                                child: Center(child: QuietSpinner()),
+                              ),
+                          ],
+                        ),
                       ),
                     ),
                   ),
@@ -1842,45 +2342,58 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 // No key yet: say so before the first line, not after it fails.
-                if (!preview && _error == null && ref.watch(tavernNeedsKeyProvider))
-                  _KeyMissing(onAdd: _openKeySettings),
+                // Each word over the box opens and folds its room as it comes and goes.
+                _Slot(
+                  child: !preview && _error == null && ref.watch(tavernNeedsKeyProvider)
+                      ? _KeyMissing(onAdd: () => unawaited(_openModelSetup()))
+                      : null,
+                ),
                 // 视觉小说 and the canvas draw no message rows: the newest
                 // reply's dice and what it asks to remember sit here instead.
-                if ((layout == TavernLayout.visualNovel || canvas) && !_running)
-                  if (_toolStrips(
-                        lastCharacter ?? '',
-                        toolTurns[lastCharacter] ?? const [],
-                        onDecide: _decide,
-                        onRetry: _submitDecision,
-                      )
-                      case final strips?)
-                    // At most a third of the screen: the composer stays in view.
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 8),
-                      child: ConstrainedBox(
-                        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height / 3),
-                        child: SingleChildScrollView(child: strips),
-                      ),
-                    ),
-                if (_error == null && scriptsWaiting > 0 && hintCharacter != null)
-                  Padding(
-                    key: const ValueKey('tavern-scripts-hint'),
-                    padding: const EdgeInsets.only(bottom: 8),
-                    child: _Notice(
-                      message: l10n.tavernCardScriptsHint(scriptsWaiting),
-                      action: (
-                        label: l10n.tavernCardScriptsHintAction,
-                        // For this card: its chats on the canvas, the rest as they were.
-                        onPressed: () => unawaited(
-                          ref.read(tavernCharacterRenderProvider(hintCharacter).notifier).set(TavernRender.canvas),
+                _Slot(
+                  child: (layout == TavernLayout.visualNovel || canvas) && !_running
+                      ? switch (_toolStrips(
+                          lastCharacter ?? '',
+                          toolTurns[lastCharacter] ?? const [],
+                          onDecide: _decide,
+                          onRetry: _submitDecision,
+                        )) {
+                          // At most a third of the screen: the composer stays in view.
+                          final strips? => Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: ConstrainedBox(
+                              constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height / 3),
+                              child: SingleChildScrollView(child: strips),
+                            ),
+                          ),
+                          null => null,
+                        }
+                      : null,
+                ),
+                _Slot(
+                  child: _error != null || scriptsWaiting == 0 || hintCharacter == null
+                      ? null
+                      : Padding(
+                          key: const ValueKey('tavern-scripts-hint'),
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: _Notice(
+                            message: l10n.tavernCardScriptsHint(scriptsWaiting),
+                            action: (
+                              label: l10n.tavernCardScriptsHintAction,
+                              // For this card: its chats on the canvas, the rest as they were.
+                              onPressed: () => unawaited(
+                                ref
+                                    .read(tavernCharacterRenderProvider(hintCharacter).notifier)
+                                    .set(TavernRender.canvas),
+                              ),
+                            ),
+                            onDismiss: () => unawaited(
+                              tavernPutScriptsHintAway(hintCharacter)
+                                  .then((_) => ref.invalidate(tavernScriptsHintOffProvider(hintCharacter))),
+                            ),
+                          ),
                         ),
-                      ),
-                      onDismiss: () => unawaited(
-                        tavernPutScriptsHintAway(hintCharacter)
-                            .then((_) => ref.invalidate(tavernScriptsHintOffProvider(hintCharacter))),
-                      ),
-                    ),
-                  ),
+                ),
                 _ErrorSlot(
                   error: _error,
                   calm: _calm,
@@ -1900,7 +2413,7 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                     controller: _input,
                     focusNode: _focus,
                     connected: messages != null,
-                    running: _running,
+                    running: _running || _helperBusy,
                     onSend: _send,
                     // Long-pressing send, as the key beside it: the line another way.
                     onSendOptions: _input.text.isEmpty ? null : () => unawaited(_sendOptions()),
@@ -1910,28 +2423,33 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
                         ? l10n.tavernComposerNoKey
                         : l10n.tavernComposerHint(name),
                     leading: TavernPersonaKey(chatId: widget.chatId, enabled: !_running),
-                    tray: !_running && messages != null && _input.text.trimLeft().startsWith('/')
-                        // Typing a command: the commands there are.
-                        ? _SlashRow(onPick: _pickSlash)
-                        : !_running && messages != null && (!_readingBack.value || _focus.hasFocus)
-                        ? _QuickReplyRow(
-                            members: [
-                              for (final m in group?.members ?? const <TavernGroupMember>[])
-                                if (names[m.characterId] case final n?) (m.characterId, n),
-                            ],
-                            onSpeak: _speak,
-                            directed: _directed,
-                            onDirected: _suggest,
-                            onDirectedSend: _sendQuick,
-                            replies: ref.watch(tavernQuickRepliesProvider),
-                            onSend: _sendQuick,
-                            onEdit: _editQuick,
-                            scriptButtons: scriptButtons,
-                            onScriptButton: _pressScriptButton,
-                            onDice: () => unawaited(_dice()),
-                            onAll: () => unawaited(_allQuick()),
-                          )
-                        : null,
+                    // The commands and the capsules cross-fade as one gives way to the other.
+                    tray: _traySwap(
+                      context,
+                      !_running && messages != null && _input.text.trimLeft().startsWith('/')
+                          // Typing a command: the commands there are.
+                          ? _SlashRow(onPick: _pickSlash)
+                          : !_running && messages != null && (!_readingBack.value || _focus.hasFocus)
+                          ? _QuickReplyRow(
+                              members: [
+                                for (final m in group?.members ?? const <TavernGroupMember>[])
+                                  if (names[m.characterId] case final n?) (m.characterId, n),
+                              ],
+                              onSpeak: _speak,
+                              directed: _directed,
+                              onDirected: _suggest,
+                              onDirectedSend: _sendQuick,
+                              replies: ref.watch(tavernQuickRepliesProvider),
+                              onSend: _sendQuick,
+                              onEdit: _editQuick,
+                              scripts: buttonScripts ?? const [],
+                              scriptCalls: buttonScripts == null ? null : _calls,
+                              onScriptButton: _pressScriptButton,
+                              onDice: () => unawaited(_dice()),
+                              onAll: () => unawaited(_allQuick()),
+                            )
+                          : null,
+                    ),
                     // While the box is empty: 帮我写 (an idea to start from) and, after
                     // a reply, 接着写 (it goes on).
                     accessory: ValueListenableBuilder<TextEditingValue>(
@@ -1978,6 +2496,17 @@ class _TavernChatPageState extends ConsumerState<TavernChatPage> {
   }
 }
 
+/// [row] over the composer, cross-fading ([AppMotion.quick]) with the one it
+/// replaces; both are one capsule high.
+Widget? _traySwap(BuildContext context, Widget? row) => row == null
+    ? null
+    : AnimatedSwitcher(
+        duration: AppMotion.of(context, AppMotion.quick),
+        switchInCurve: AppMotion.std,
+        switchOutCurve: AppMotion.std,
+        child: row,
+      );
+
 /// Whether this chat's messages put their HTML in islands: the character's
 /// own choice or 酒馆设置's, decided once by the page for every message.
 class _IslandsScope extends InheritedWidget {
@@ -1992,6 +2521,10 @@ class _IslandsScope extends InheritedWidget {
 }
 
 final _none = TavernMessage(nodeId: '', role: TavernRole.system, speaker: '', text: '', at: DateTime(0));
+
+/// Around the group in this page's sheets (the message menu, sending another
+/// way, every quick reply): the same air under the handle in each.
+const _sheetMargin = EdgeInsets.fromLTRB(16, 8, 16, 16);
 
 /// A quiet round key beside the composer's send key, the size of its others.
 class _ComposerKey extends StatelessWidget {
@@ -2011,9 +2544,9 @@ class _ComposerKey extends StatelessWidget {
         message: label,
         child: InkResponse(
           onTap: onPressed,
-          radius: 22,
+          radius: 20,
           child: SizedBox.square(
-            dimension: 40,
+            dimension: TavernPersonaKey.size,
             child: Icon(icon, size: 20, color: scheme.onSurface.withValues(alpha: 0.7)),
           ),
         ),
@@ -2160,7 +2693,7 @@ class _MessageRow extends StatelessWidget {
         children: [
           if (showName && message.role == TavernRole.character)
             Padding(
-              padding: const EdgeInsets.only(bottom: 2),
+              padding: const EdgeInsets.only(bottom: 4),
               child: Text(
                 tavernSpeaker(context, message),
                 key: ValueKey('tavern-speaker-${message.nodeId}'),
@@ -2174,7 +2707,7 @@ class _MessageRow extends StatelessWidget {
           // Narration says so: it is no one's line.
           if (message.role == TavernRole.narrator)
             Padding(
-              padding: const EdgeInsets.only(bottom: 2),
+              padding: const EdgeInsets.only(bottom: 4),
               child: Text(
                 tavernSpeaker(context, message),
                 key: ValueKey('tavern-narrator-${message.nodeId}'),
@@ -2238,8 +2771,8 @@ class _MessageRow extends StatelessWidget {
   }
 }
 
-/// The tokens a reply took, as the provider reported them (engine T24), and
-/// for a DeepSeek model what that cost at its list prices when it was written
+/// The tokens a reply took, as the provider reported them, and for a DeepSeek
+/// model what that cost at its list prices when it was written
 /// ([tavernReplyCost]); another model's is not guessed at.
 class _UsageLine extends StatelessWidget {
   const _UsageLine({super.key, required this.usage, required this.at});
@@ -2265,6 +2798,22 @@ class _UsageLine extends StatelessWidget {
   }
 }
 
+/// A row of capsules in the composer's tray: its first capsule on the
+/// persona key's edge, and as much air under the capsules as over them.
+class _TrayRow extends StatelessWidget {
+  const _TrayRow({required this.child});
+
+  static const gap = 8.0;
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.only(bottom: 2),
+    child: SizedBox(height: 36, child: child),
+  );
+}
+
 /// While the box starts with a slash: the commands, each filling the box.
 class _SlashRow extends StatelessWidget {
   const _SlashRow({required this.onPick});
@@ -2281,26 +2830,21 @@ class _SlashRow extends StatelessWidget {
       TavernSlash.regenerate => l10n.tavernRegenerate,
       TavernSlash.impersonate => l10n.tavernWriteForMe,
     };
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 8),
-      child: SizedBox(
-        height: 36,
-        child: ListView.separated(
-          key: const ValueKey('tavern-slash-row'),
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 4),
-          itemCount: TavernSlash.values.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, i) {
-            final c = TavernSlash.values[i];
-            return CapsuleChoiceChip(
-              key: ValueKey('tavern-slash-${c.word}'),
-              label: '/${c.word} ${label(c)}',
-              selected: false,
-              onSelected: () => onPick(c),
-            );
-          },
-        ),
+    return _TrayRow(
+      child: ListView.separated(
+        key: const ValueKey('tavern-slash-row'),
+        scrollDirection: Axis.horizontal,
+        itemCount: TavernSlash.values.length,
+        separatorBuilder: (_, _) => const SizedBox(width: _TrayRow.gap),
+        itemBuilder: (context, i) {
+          final c = TavernSlash.values[i];
+          return CapsuleChoiceChip(
+            key: ValueKey('tavern-slash-${c.word}'),
+            label: '/${c.word} ${label(c)}',
+            selected: false,
+            onSelected: () => onPick(c),
+          );
+        },
       ),
     );
   }
@@ -2318,14 +2862,15 @@ class _QuickReplyRow extends StatelessWidget {
     required this.replies,
     required this.onSend,
     required this.onEdit,
-    this.scriptButtons = const [],
+    this.scripts = const [],
+    this.scriptCalls,
     this.onScriptButton,
     required this.onDice,
     required this.onAll,
   });
 
-  /// The buttons the card's own scripts show, by script and name, as given.
-  final List<(String, String)> scriptButtons;
+  final List<TavernRunnableScript> scripts;
+  final TavernCanvasCalls? scriptCalls;
   final void Function(String scriptId, String name)? onScriptButton;
 
   /// A group's members, before all else: a tap has that one speak next.
@@ -2333,7 +2878,7 @@ class _QuickReplyRow extends StatelessWidget {
   final ValueChanged<String>? onSpeak;
 
   /// The director's suggestions, first: a tap puts one in the box; a long
-  /// press sends it as it is (docs/design/roleplay-ui.md §5).
+  /// press sends it as it is (docs/design/roleplay.md).
   final List<String> directed;
   final ValueChanged<String>? onDirected;
   final ValueChanged<String>? onDirectedSend;
@@ -2353,32 +2898,47 @@ class _QuickReplyRow extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) => Padding(
-    padding: const EdgeInsets.only(bottom: 8),
-    child: SizedBox(
-      height: 36,
-      child: ListView.separated(
-        key: const ValueKey('tavern-quick-replies'),
-        scrollDirection: Axis.horizontal,
-        padding: const EdgeInsets.symmetric(horizontal: 4),
-        itemCount: members.length + directed.length + replies.length + scriptButtons.length + (replies.isEmpty ? 1 : 2),
-        separatorBuilder: (_, _) => const SizedBox(width: 8),
-        // The director's suggestions arrive whenever it has them: each new
-        // one fades in, a beat after the one before it.
-        itemBuilder: (context, i) => i < members.length
-            ? CapsuleChoiceChip(
-                key: ValueKey('tavern-speak-${members[i].$1}'),
-                icon: AppIcons.mention,
-                label: members[i].$2,
-                selected: false,
-                onSelected: () => onSpeak?.call(members[i].$1),
-              )
-            : _directedOrReply(context, i - members.length),
-      ),
+  Widget build(BuildContext context) {
+    final calls = scriptCalls;
+    Widget row() {
+      final live = calls?.liveButtons.value ?? const <String, List<String>>{};
+      return _row([
+        for (final s in scripts)
+          if (s.buttonsEnabled)
+            for (final b in live[tavernScriptKey(s.owner)] ?? tavernScriptButtons(s)) (tavernScriptKey(s.owner), b),
+        for (final b in calls?.hostButtons.value ?? const <({String id, String label})>[])
+          ('$tavernHostButtonPrefix${b.id}', b.label),
+      ]);
+    }
+
+    if (calls == null) return row();
+    return ListenableBuilder(
+      listenable: Listenable.merge([calls.liveButtons, calls.hostButtons]),
+      builder: (context, _) => row(),
+    );
+  }
+
+  Widget _row(List<(String, String)> scriptButtons) => _TrayRow(
+    child: ListView.separated(
+      key: const ValueKey('tavern-quick-replies'),
+      scrollDirection: Axis.horizontal,
+      itemCount: members.length + directed.length + replies.length + scriptButtons.length + (replies.isEmpty ? 1 : 2),
+      separatorBuilder: (_, _) => const SizedBox(width: _TrayRow.gap),
+      // The director's suggestions arrive whenever it has them: each new
+      // one fades in, a beat after the one before it.
+      itemBuilder: (context, i) => i < members.length
+          ? CapsuleChoiceChip(
+              key: ValueKey('tavern-speak-${members[i].$1}'),
+              icon: AppIcons.mention,
+              label: members[i].$2,
+              selected: false,
+              onSelected: () => onSpeak?.call(members[i].$1),
+            )
+          : _directedOrReply(context, i - members.length, scriptButtons),
     ),
   );
 
-  Widget _directedOrReply(BuildContext context, int at) => at < directed.length
+  Widget _directedOrReply(BuildContext context, int at, List<(String, String)> scriptButtons) => at < directed.length
       ? TavernArrive(
           key: ValueKey(('tavern-directed-arrive', at, directed[at])),
           index: at,
@@ -2393,9 +2953,9 @@ class _QuickReplyRow extends StatelessWidget {
             ),
           ),
         )
-      : _item(context, at - directed.length);
+      : _item(context, at - directed.length, scriptButtons);
 
-  Widget _item(BuildContext context, int i) {
+  Widget _item(BuildContext context, int i, List<(String, String)> scriptButtons) {
     if (i < replies.length) {
       return GestureDetector(
         key: ValueKey('tavern-qr-$i'),
@@ -2553,17 +3113,76 @@ Widget _beside(Widget? stage, Widget story) => stage == null
         ],
       );
 
-/// A message as shown (docs/design/roleplay-roadmap.md P0, engine T21): its
-/// text through the display regex of the card, the preset and the library,
-/// never stored. The text as written until that comes, or if it cannot.
+/// Depth is relative to the newest visible non-system floor; older pages
+/// prepended above the window do not shift any floor already shown.
+final tavernDisplayDepthsProvider = NotifierProvider.autoDispose.family<TavernDisplayDepths, Map<String, int?>, String>(
+  (chatId) => TavernDisplayDepths(),
+);
+
+class TavernDisplayDepths extends Notifier<Map<String, int?>> {
+  @override
+  Map<String, int?> build() => const {};
+
+  void update(List<TavernMessage> messages) {
+    final depths = <String, int?>{};
+    var depth = 0;
+    for (final m in messages.reversed) {
+      depths[m.nodeId] = m.hidden || m.role == TavernRole.system ? null : depth++;
+    }
+    state = depths;
+  }
+}
+
+/// The selected preset is shared by all the chat's mounted display passes.
+/// Compare its actual data on catalog changes: the same id may be edited, and
+/// binding another chat or editing an unused preset leaves this one alone.
+final _displayPresetProvider = FutureProvider.autoDispose.family<String?, String>((ref, chatId) async {
+  final tavern = ref.watch(tavernProvider);
+  final selection = await ref.watch(tavernPresetSelectionProvider(chatId).future);
+  if (selection.effectivePresetId case final id?) {
+    final preset = await tavern.preset(id);
+    return jsonEncode([id, preset?.raw]);
+  }
+  if (selection.source == PresetSelectionSource.chatInline || selection.source == PresetSelectionSource.globalInline) {
+    return jsonEncode((await tavern.readSettings(chatId: chatId))['preset']);
+  }
+  return null;
+});
+
+/// A message as shown: its text through the display regex of the card, the
+/// preset and the library, never stored. Falls back to stored text until ready.
 final tavernShownTextProvider = FutureProvider.autoDispose.family<String, (String, String, String)>((ref, key) async {
   final (chatId, nodeId, text) = key;
+  ref.watch(tavernDisplayRulesProvider);
   final tavern = ref.watch(tavernProvider);
+  final queue = ref.watch(_displayQueueProvider);
+  try {
+    await ref.watch(_displayPresetProvider(chatId).selectAsync((preset) => preset));
+  } on Object {
+    // Display can still succeed if catalog metadata is temporarily unavailable.
+  }
+  if (!ref.mounted) return text;
   // Its row gone before its turn came: nothing to show it in, so no pass and
   // no frame waited for.
-  return ref.watch(_displayQueueProvider).run(alive: () => ref.mounted, orElse: text, () async {
-    final shown = await tavern.displayText(chatId, nodeId: nodeId, text: text);
-    return shown.superseded ? text : shown.text;
+  return queue.run(alive: () => ref.mounted, orElse: text, () async {
+    final positions = tavernDisplayDepthsProvider(chatId);
+    while (ref.mounted) {
+      final initial = ref.read(positions);
+      final known = initial.containsKey(nodeId);
+      final depth = initial[nodeId];
+      final shown = await tavern.displayText(chatId, nodeId: nodeId, text: text, depth: depth);
+      if (!ref.mounted || shown.superseded) return text;
+      if (shown.depthLimits.isEmpty) return shown.text;
+      // The path can move while the worker is formatting this floor. Publish
+      // only a result whose rules still apply to the floor at its new depth.
+      // With no entry, the engine inferred a depth from its own path.
+      bool reusable(Map<String, int?> depths) =>
+          !depths.containsKey(nodeId) || (known && shown.sameDepth(depth, depths[nodeId]));
+      if (!reusable(ref.read(positions))) continue;
+      ref.watch(positions.select(reusable));
+      return shown.text;
+    }
+    return text;
   });
 });
 
@@ -2575,6 +3194,9 @@ final _displayQueueProvider = Provider<_DisplayQueue>((ref) => _DisplayQueue());
 class _DisplayQueue {
   Future<void> _tail = Future<void>.value();
   int _queued = 0;
+
+  /// No pass waiting or running.
+  bool get idle => _queued == 0;
 
   Future<T> run<T>(Future<T> Function() job, {required bool Function() alive, required T orElse}) async {
     final behind = _queued > 0 ? _tail : null;
@@ -2649,11 +3271,9 @@ class _Shown extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     // Expression markers ([表情:x]) pick her picture; they are not words.
-    final display = ref.watch(tavernShownTextProvider((chatId, message.nodeId, message.text)));
-    final shown = tavernStripMarkers(display.value ?? message.text);
-    // Islands wait for the display pass: one built from the raw text would
-    // be thrown away (a web page loaded twice) when it comes.
-    final settled = display.hasValue || display.hasError;
+    // Only the text: a pass that changed nothing builds nothing again.
+    final display = tavernShownTextProvider((chatId, message.nodeId, message.text));
+    final shown = tavernStripMarkers(ref.watch(display.select((d) => d.value ?? message.text)));
     Widget text(String markdown) =>
         MarkdownBody(text: indent ? tavernIndentParagraphs(markdown) : markdown, selectable: false);
     // HTML in it: those parts in islands of their own (酒馆设置 › 显示);
@@ -2663,24 +3283,20 @@ class _Shown extends ConsumerWidget {
       islands: _IslandsScope.of(context) ?? ref.watch(tavernSettingsProvider.select((s) => s.islands)),
     );
     if (parts case [TavernTextPart()]) return text(shown);
+    // Islands wait for the display pass: one built from the raw text would
+    // be thrown away (a web page loaded twice) when it comes.
+    final settled = ref.watch(display.select((d) => d.hasValue || d.hasError));
     final island = ref.watch(tavernIslandBuilderProvider);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        for (final part in parts)
+        for (final (index, part) in parts.indexed)
           switch (part) {
             TavernTextPart(:final markdown) => text(markdown),
             TavernIslandPart() when !settled => const SizedBox.shrink(),
             TavernIslandPart(:final html) => Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
-              child: TavernIslandMessage(
-                chatId: chatId,
-                nodeId: message.nodeId,
-                text: message.text,
-                name: message.speaker,
-                user: message.role == TavernRole.user,
-                child: island(html),
-              ),
+              child: TavernIslandMessage(part: index, chatId: chatId, message: message, child: island(html)),
             ),
             TavernComponentPart(:final component) => Padding(
               padding: const EdgeInsets.symmetric(vertical: 6),
@@ -2743,6 +3359,10 @@ class _AlternativesCount extends StatelessWidget {
 class _Alternatives extends StatelessWidget {
   const _Alternatives({required this.message, required this.last, required this.busy, required this.onSibling});
 
+  /// Each key's box and its glyph: as the VN box's own keys.
+  static const _key = 32.0;
+  static const _glyph = 18.0;
+
   final TavernMessage message;
   final bool last;
   final bool busy;
@@ -2755,30 +3375,39 @@ class _Alternatives extends StatelessWidget {
     final style = AppType.tabular(Theme.of(context).textTheme.labelSmall!.copyWith(color: dsh.textTertiary));
     final atEnd = message.siblingIndex >= message.siblingCount - 1;
     final canNext = !atEnd || last;
-    // The keys' own padding would indent the row; line its ‹ up with the text.
+    Widget key(Key key, String tooltip, IconData icon, VoidCallback? onPressed) => IconButton(
+      key: key,
+      tooltip: tooltip,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints.tightFor(width: _key, height: _key),
+      // The box is the key: no wider tap target around it to throw the row off.
+      style: IconButton.styleFrom(tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+      iconSize: _glyph,
+      color: dsh.textTertiary,
+      onPressed: onPressed,
+      icon: Icon(icon),
+    );
+    // The keys' own air would indent the row; line its ‹ up with the text.
     return Transform.translate(
-      offset: const Offset(-10, 0),
+      offset: const Offset(-(_key - _glyph) / 2, 0),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(
-            key: const ValueKey('tavern-prev'),
-            tooltip: l10n.tavernPrevious,
-            visualDensity: VisualDensity.compact,
-            iconSize: 18,
-            color: dsh.textTertiary,
-            onPressed: busy || message.siblingIndex == 0 ? null : () => onSibling(-1),
-            icon: Icon(AppIcons.keyLeft),
-          ),
-          Text('${message.siblingIndex + 1}/${message.siblingCount}', style: style),
-          IconButton(
-            key: const ValueKey('tavern-next'),
-            tooltip: atEnd ? l10n.tavernRegenerate : l10n.tavernNext,
-            visualDensity: VisualDensity.compact,
-            iconSize: 18,
-            color: dsh.textTertiary,
-            onPressed: busy || !canNext ? null : () => onSibling(1),
-            icon: Icon(atEnd ? AppIcons.regenerate : AppIcons.keyRight),
+          // One version: nothing to page through, only ↻.
+          if (message.siblingCount > 1) ...[
+            key(
+              const ValueKey('tavern-prev'),
+              l10n.tavernPrevious,
+              AppIcons.keyLeft,
+              busy || message.siblingIndex == 0 ? null : () => onSibling(-1),
+            ),
+            Text('${message.siblingIndex + 1}/${message.siblingCount}', style: style),
+          ],
+          key(
+            const ValueKey('tavern-next'),
+            atEnd ? l10n.tavernRegenerate : l10n.tavernNext,
+            atEnd ? AppIcons.regenerate : AppIcons.keyRight,
+            busy || !canNext ? null : () => onSibling(1),
           ),
         ],
       ),
@@ -2852,7 +3481,7 @@ class _StreamingReply extends StatelessWidget {
         children: [
           if (speaker case final who? when who.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.only(bottom: 2),
+              padding: const EdgeInsets.only(bottom: 4),
               child: Text(
                 who,
                 style: Theme.of(context).textTheme.labelMedium?.copyWith(
@@ -3026,6 +3655,22 @@ class _KeyMissing extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A place over the composer for [child] when there is one: its room opens
+/// and folds away again ([AppMotion.standard]) instead of the box jumping.
+class _Slot extends StatelessWidget {
+  const _Slot({required this.child});
+
+  final Widget? child;
+
+  @override
+  Widget build(BuildContext context) => SmoothSize(
+    duration: AppMotion.of(context, AppMotion.standard),
+    curve: AppMotion.std,
+    alignment: Alignment.bottomCenter,
+    child: child ?? const SizedBox(width: double.infinity),
+  );
 }
 
 /// The last turn's error over the composer, with 「重试」 when it can retry;

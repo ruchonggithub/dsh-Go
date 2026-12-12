@@ -1,5 +1,4 @@
-// The packs one scope uses (STAGE3-APP-INTEGRATION §4, §6): global, a
-// character or a chat. Changes gather here — add, turn off, order, pick a
+// The packs one scope uses: global, a character or a chat. Changes gather here — add, turn off, order, pick a
 // version, map its characters, remove — and 保存 adopts them in one batch
 // against the snapshot they were made on. 预览 composes them without saving.
 
@@ -10,6 +9,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../tavern/tavern_packs.dart';
 import '../../tavern/tavern_provider.dart';
@@ -24,7 +24,7 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import 'tavern_pack_preview_page.dart';
 import 'tavern_pack_widgets.dart';
-import 'tavern_widgets.dart' show showTavernActions;
+import 'tavern_widgets.dart' show kTavernSheetMargin, showTavernActions;
 
 class TavernPackBindingsPage extends ConsumerStatefulWidget {
   const TavernPackBindingsPage({super.key, required this.scope, this.adding, this.characterId, this.chatId});
@@ -221,7 +221,7 @@ class _TavernPackBindingsPageState extends ConsumerState<TavernPackBindingsPage>
               )
             : SingleChildScrollView(
                 child: SheetGroup(
-                  margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+                  margin: kTavernSheetMargin,
                   children: [
                     for (final v in newest.values)
                       SettingsTile(
@@ -313,7 +313,7 @@ class _TavernPackBindingsPageState extends ConsumerState<TavernPackBindingsPage>
       top: false,
       child: SingleChildScrollView(
         child: SheetGroup(
-          margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+          margin: kTavernSheetMargin,
           children: [
             for (final v in versions.reversed)
               SettingsTile(
@@ -342,7 +342,7 @@ class _TavernPackBindingsPageState extends ConsumerState<TavernPackBindingsPage>
         top: false,
         child: SingleChildScrollView(
           child: SheetGroup(
-            margin: const EdgeInsets.fromLTRB(16, 16, 16, 12),
+            margin: kTavernSheetMargin,
             title: context.l10n.tavernPackCastMapping,
             children: [
               for (final member in tavernPackCast(version))
@@ -440,7 +440,7 @@ class _TavernPackBindingsPageState extends ConsumerState<TavernPackBindingsPage>
             : Switch(
                 key: ValueKey('tavern-pack-binding-on-${row.id}'),
                 value: row.enabled,
-                onChanged: _busy ? null : (value) => _edit(() => row.enabled = value),
+                onChanged: feelToggle(_busy ? null : (value) => _edit(() => row.enabled = value)),
               ),
         chevron: false,
         onTap: _busy ? null : () => unawaited(_rowActions(row, installed)),

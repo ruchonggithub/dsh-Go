@@ -10,6 +10,7 @@ import '../../state/settings_state.dart' show localDshEnabledProvider;
 import '../../state/connection_state.dart';
 import '../../state/entertainment_state.dart';
 import '../../state/hosts_state.dart';
+import '../../state/slim_mode_state.dart';
 import '../common/app_sheet.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/status_chip.dart';
@@ -74,6 +75,7 @@ class HostChip extends ConsumerWidget {
 /// with its state; picking one makes it active. [onManage] opens the remote
 /// page.
 Future<void> showHostSheet(BuildContext context, {required VoidCallback onManage}) {
+  unawaited(ProviderScope.containerOf(context, listen: false).read(hostsProvider.notifier).ready);
   return showAppSheet<void>(context, isScrollControlled: true, builder: (sheet) => HostSheet(onManage: onManage));
 }
 
@@ -92,6 +94,9 @@ class HostSheet extends ConsumerWidget {
     final relay = ref.watch(relayAccountProvider);
     final account = relay.isLoading ? null : relay.value;
     final relayHosts = account?.signedIn == true ? account!.hosts : const <RelayHost>[];
+    final companion = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.companion)));
+    // This fork keeps several accounts; the sheet offers the others when there
+    // are any, since each account has its own hosts.
     final hasSaved = ref.watch(relayAccountsProvider).isNotEmpty;
 
     Future<void> pick(HostRef host) async {
@@ -183,7 +188,7 @@ class HostSheet extends ConsumerWidget {
               SheetGroup(
                 margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
                 children: [
-                  if (showEntertainment)
+                  if (companion)
                     SettingsTile(
                       icon: AppIcons.pet,
                       tinted: false,
@@ -192,7 +197,9 @@ class HostSheet extends ConsumerWidget {
                       onTap: () {
                         final navigator = Navigator.of(context);
                         navigator.pop();
-                        unawaited(navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage())));
+                        unawaited(
+                          navigator.push(MaterialPageRoute<void>(builder: (_) => const CompanionPage(sections: true))),
+                        );
                       },
                     ),
                   SettingsTile(

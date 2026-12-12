@@ -281,9 +281,47 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(RestrictedSettingsGuidePage), findsOneWidget);
     expect(find.text('侧载的 App 要先放行这一项，悬浮窗开关才点得动'), findsOneWidget);
-    expect(find.textContaining('先去「悬浮窗」设置里点一次 DSH Go 的开关'), findsOneWidget);
+    expect(find.textContaining('先在「悬浮窗」里点一次 DSH Go 开关'), findsOneWidget);
     expect(find.text('回到「悬浮窗」设置，打开 DSH Go。'), findsOneWidget);
     expect(find.text('去开悬浮窗'), findsOneWidget);
+  });
+
+  testWidgets('failed accessibility overlay offers permission and recovers', (tester) async {
+    final native = FakeOverlayNative(permission: 'accessibility', enabled: true, sdk: 32)..install();
+    await _pump(tester);
+    // A normally hidden window (the fake reports showing=false) still has permission.
+    expect(_switchOn(tester), isTrue);
+    expect(find.text('未授权'), findsNothing);
+
+    native.permission = 'denied';
+    await native.emitStatus();
+    await settlePhone(tester);
+    await tester.pumpAndSettle();
+    expect(_switchOn(tester), isFalse);
+    expect(find.text('未授权'), findsOneWidget);
+    expect(native.enabled, isTrue);
+    expect(native.methods, isNot(contains('requestPermission')));
+
+    // The existing cooldown ending or a service reconnect clears the refusal.
+    native.permission = 'accessibility';
+    await native.emitStatus();
+    await settlePhone(tester);
+    await tester.pumpAndSettle();
+    expect(_switchOn(tester), isTrue);
+    expect(find.text('未授权'), findsNothing);
+
+    native.permission = 'denied';
+    await native.emitStatus();
+    await settlePhone(tester);
+    await tester.pumpAndSettle();
+    await _turnOnThroughNotice(tester);
+    expect(native.methods, contains('requestPermission'));
+    expect(native.methods, isNot(contains('openAppDetails')));
+    native.permission = 'granted';
+    await leaveAndResume(tester);
+    await tester.pumpAndSettle();
+    expect(_switchOn(tester), isTrue);
+    expect(find.text('未授权'), findsNothing);
   });
 
   testWidgets('no restricted-settings row before Android 13 or for a vendor block', (tester) async {
@@ -351,7 +389,7 @@ void main() {
     await pumpPhone(tester, const RestrictedSettingsGuidePage());
     expect(find.text('侧载的 App 要先放行这一项，无障碍开关才点得动'), findsOneWidget);
     expect(find.text('去开无障碍'), findsOneWidget);
-    expect(find.textContaining('先去「无障碍」里点一次 DSH 的开关'), findsOneWidget);
+    expect(find.textContaining('先在「无障碍」里点一次 DSH 开关'), findsOneWidget);
   });
 
   for (final brightness in Brightness.values) {

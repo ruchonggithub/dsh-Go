@@ -109,7 +109,7 @@ const _sandboxUnavailableMarker = 'no sandbox backend is usable';
 /// 全部从 [ToolChatItem] 现算,但 diff(LCS)不便宜,所以惰性 + 由工具行的
 /// State 按输入身份复用([matches])。
 class ToolView {
-  ToolView._(this.item) : args = _decode(item.arguments);
+  ToolView._(this.item);
 
   factory ToolView.of(ToolChatItem item, [ToolView? previous]) =>
       previous != null && previous.matches(item) ? previous : ToolView._(item);
@@ -117,8 +117,9 @@ class ToolView {
   final ToolChatItem item;
   final _locale = AppLocale.current;
 
-  /// 解析后的参数;流式中(JSON 不完整)为 null。
-  final Map<String, Object?>? args;
+  /// 解析后的参数;流式中(JSON 不完整)为 null。用到才解析:活动条每次更新都为上一个工具
+  /// 建视图,只读 [command],不该每次把 write 的整份内容解析一遍。
+  late final Map<String, Object?>? args = _decode(item.arguments);
 
   String get name => item.name;
 
@@ -126,14 +127,15 @@ class ToolView {
   bool matches(ToolChatItem other) => _locale == AppLocale.current && sameInput(item, other);
 
   static bool sameInput(ToolChatItem item, ToolChatItem other) =>
-      other.callId == item.callId &&
-      other.name == item.name &&
-      other.status == item.status &&
-      other.arguments == item.arguments &&
-      identical(other.resultParts, item.resultParts) &&
-      identical(other.meta, item.meta) &&
-      other.failure == item.failure &&
-      other.pendingApproval?.eventId == item.pendingApproval?.eventId;
+      identical(item, other) ||
+      (other.callId == item.callId &&
+          other.name == item.name &&
+          other.status == item.status &&
+          other.arguments == item.arguments &&
+          identical(other.resultParts, item.resultParts) &&
+          identical(other.meta, item.meta) &&
+          other.failure == item.failure &&
+          other.pendingApproval?.eventId == item.pendingApproval?.eventId);
 
   static Map<String, Object?>? _decode(String raw) {
     // An object's JSON ends in `}`. Arguments still streaming mostly don't:
@@ -147,26 +149,39 @@ class ToolView {
     }
   }
 
+  static final _argPatterns = <String, RegExp>{};
+  static final _escape = RegExp(r'\\(u[0-9a-fA-F]{4}|.)');
+  static final _whitespace = RegExp(r'\s+');
+  static final _httpScheme = RegExp(r'^https?://');
+  static final _numberedLine = RegExp(r'^(\d+): ?(.*)$');
+  static const _maxSummaryInput = 512;
+
   /// 读一个字符串参数;JSON 还没流完时从半截原文里尽量抠出来。
   String? arg(String key) {
     final value = args?[key];
     if (value is String) return value;
     if (args != null) return null;
-    final match = RegExp('"${RegExp.escape(key)}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)').firstMatch(item.arguments);
+    final pos = item.arguments.indexOf('"$key"');
+    if (pos < 0) return null;
+    final pattern = _argPatterns[key] ??= RegExp('"${RegExp.escape(key)}"\\s*:\\s*"((?:[^"\\\\]|\\\\.)*)');
+    final match = pattern.matchAsPrefix(item.arguments, pos) ?? pattern.allMatches(item.arguments, pos).firstOrNull;
     if (match == null) return null;
     return _unescape(match.group(1)!);
   }
 
-  static String _unescape(String s) => s.replaceAllMapped(RegExp(r'\\(u[0-9a-fA-F]{4}|.)'), (m) {
-    final e = m.group(1)!;
-    return switch (e[0]) {
-      'n' => '\n',
-      't' => '\t',
-      'r' => '',
-      'u' when e.length == 5 => String.fromCharCode(int.parse(e.substring(1), radix: 16)),
-      _ => e,
-    };
-  });
+  static String _unescape(String s) {
+    if (!s.contains(r'\')) return s;
+    return s.replaceAllMapped(_escape, (m) {
+      final e = m.group(1)!;
+      return switch (e[0]) {
+        'n' => '\n',
+        't' => '\t',
+        'r' => '',
+        'u' when e.length == 5 => String.fromCharCode(int.parse(e.substring(1), radix: 16)),
+        _ => e,
+      };
+    });
+  }
 
   bool get isTerminal => const {'bash', 'pwsh', 'job_output'}.contains(name);
 
@@ -239,7 +254,19 @@ class ToolView {
   };
 
   String _summary() {
-    String oneLine(String s) => s.trim().replaceAll(RegExp(r'\s+'), ' ');
+    String oneLine(String s) {
+      final trimmed = s.trimLeft();
+      if (trimmed.isEmpty) return '';
+      var end = trimmed.length;
+      if (end > _maxSummaryInput) {
+        end = _maxSummaryInput;
+        if ((trimmed.codeUnitAt(end - 1) & 0xFC00) == 0xD800) end--;
+      }
+      final truncated = end < trimmed.length;
+      final prefix = truncated ? trimmed.substring(0, end) : trimmed;
+      final normalized = prefix.trimRight().replaceAll(_whitespace, ' ');
+      return truncated ? '$normalized…' : normalized;
+    }
     switch (name) {
       case 'bash' || 'pwsh':
         return oneLine(arg('command') ?? arg('description') ?? '');
@@ -259,7 +286,7 @@ class ToolView {
       case 'glob':
         return arg('pattern') ?? '';
       case 'web_fetch':
-        return (arg('url') ?? '').replaceFirst(RegExp(r'^https?://'), '');
+        return (arg('url') ?? '').replaceFirst(_httpScheme, '');
       case 'web_search':
         return arg('query') ?? '';
       case 'todo_write':
@@ -326,6 +353,16 @@ class ToolView {
   }
 
   bool get hasImages => images.isNotEmpty || imagePath != null;
+
+  /// Explicit image reads (`read_image`, or `read` that returned an image block)
+  /// preview directly beneath the standalone row without opening raw details.
+  /// High-frequency capture tools stay collapsed on standalone rows and surface
+  /// through group / turn thumbnail strips instead.
+  bool get hasInlineImagePreview =>
+      hasImages &&
+      media == null &&
+      pluginView is! DshUiParsed &&
+      (name == 'read_image' || (name == 'read' && images.isNotEmpty));
 
   /// 结果文本(原样,含 ANSI)。
   String get resultText => item.resultText;
@@ -444,9 +481,11 @@ class ToolView {
   }
 
   /// read 的行号窗口:优先 meta,退回解析结果文本里的 `N: text` 行。
-  late final ({String code, int firstLine, String? language})? readWindow = _read();
+  late final ({String code, int firstLine, String? language})? readWindow = readFresh();
 
-  ({String code, int firstLine, String? language})? _read() {
+  /// 同 [readWindow],但每次现拼、不留在视图上:改动摘要只借用一次,
+  /// 别让全局缓存里的视图常驻整窗正文。
+  ({String code, int firstLine, String? language})? readFresh() {
     if (name != 'read' || item.status != ToolStatus.succeeded) return null;
     final meta = item.meta;
     final p = path;
@@ -467,11 +506,10 @@ class ToolView {
         return (code: lines.join('\n'), firstLine: first, language: language);
       }
     }
-    final numbered = RegExp(r'^(\d+): ?(.*)$');
     final lines = <String>[];
     int? first;
     for (final raw in item.resultText.split('\n')) {
-      final m = numbered.firstMatch(raw);
+      final m = _numberedLine.firstMatch(raw);
       if (m == null) {
         if (first != null) break;
         continue;

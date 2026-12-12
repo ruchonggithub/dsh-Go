@@ -104,6 +104,64 @@ void main() {
     expect(_map(_map(infos[2])['extra']).containsKey('reasoning'), isFalse);
   });
 
+  test('portable sibling fields and public projections own their nested values', () {
+    final document = _document('ownership', [
+      {
+        ..._row('second', swipes: ['first', 'second'], selected: 1),
+        'vendor': {
+          'nested': ['current'],
+        },
+        'swipe_info': [
+          {
+            'extra': {
+              'dshgo': {
+                'chatJsonl': {
+                  'version': 1,
+                  'message': {
+                    'name': 'Other',
+                    'vendor': {
+                      'nested': ['other'],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        ],
+      },
+    ]);
+    final original = document.encode();
+    final chat = load([document]);
+    final siblings = store.children(chat, null);
+    Map<String, Object?> object(Object? value) => value as Map<String, Object?>;
+    List<Object?> nested(Object? value) => object(object(value)['vendor'])['nested'] as List<Object?>;
+    Map<String, Object?> fields(Object? extra) {
+      final dshgo = object(object(extra)['dshgo']);
+      final envelope = object(dshgo['chatJsonl']);
+      return object(envelope['message']);
+    }
+
+    final selected = codec.projectMessage(store, chat, siblings.last.message.nodeId);
+    nested(selected)[0] = 'edited outside';
+    expect(nested(fields(selected['extra'])), ['current']);
+    final firstInfo = object((selected['swipe_info'] as List<Object?>).first);
+    expect(nested(fields(firstInfo['extra'])), ['other']);
+    expect(nested(store.node(chat, siblings.last.message.nodeId).original), ['current']);
+
+    store.selectNode(chat, siblings.first.message.nodeId);
+    final files = codec.exportChat(store, chat);
+    final first = files.first.messages.single;
+    expect(first['swipe_id'], 0);
+    expect(first['name'], 'Other');
+    expect(nested(first), ['other']);
+    expect(() => nested(first).add('outside'), throwsUnsupportedError);
+    final restored = load(files);
+    final restoredSiblings = store.children(restored, null);
+    expect(nested(restoredSiblings.first.original), ['other']);
+    expect(nested(restoredSiblings.last.original), ['current']);
+    expect(document.encode(), original);
+  });
+
   test('missing ordinary swipe info follows ensure then sync with all three date fields', () {
     final chat = load([
       _document('missing', [
@@ -225,6 +283,29 @@ void main() {
       store.setHidden(chat, message.nodeId, false);
     }
     expect(codec.exportChat(store, chat).single.messages.map((row) => row['is_system']), [false, false]);
+  });
+
+  test('branch import reuses each matching swipe occurrence once in file order', () {
+    final chat = load([
+      _document('main', [
+        _row('same', swipes: ['same', 'same'], selected: 1),
+        _row('main reply'),
+      ]),
+      _document(
+        'branch',
+        [
+          _row('same', swipes: ['new', 'same', 'same', 'same'], selected: 3),
+          _row('branch reply'),
+        ],
+        metadata: {'main_chat': 'main'},
+      ),
+    ]);
+
+    final roots = store.children(chat, null);
+    expect(roots.map((node) => node.message.text), ['same', 'same', 'new', 'same']);
+    expect(store.chat(chat).selectedRootId, roots[1].message.nodeId);
+    expect(store.children(chat, roots[1].message.nodeId).single.message.text, 'main reply');
+    expect(store.children(chat, roots[3].message.nodeId).single.message.text, 'branch reply');
   });
 
   test('reversed multilevel main_chat merges semantic prefixes and keeps internal stops', () {
@@ -1323,6 +1404,37 @@ void main() {
     final again = codec.exportChat(store, copy).single;
     expect(identity(again.messages.last['extra']).containsKey('speakerCharacterId'), isFalse);
     expect(identity(again.messages.last['extra'])['future'], {'keep': 3});
+  });
+
+  test('prepared long trees preserve physical states, inactive swipes and round trips', () async {
+    final plan = await codec.prepareBatchAsync([
+      _document('prepared-long', [
+        for (var index = 0; index < 45; index++)
+          {
+            ..._row('entry $index', swipes: index == 19 ? ['entry 19', 'side entry 19'] : null),
+            'variables': [
+              {'slot': index},
+              if (index == 19) {'slot': 190},
+            ],
+          },
+      ]),
+    ]);
+    expect(store.listChats(), isEmpty);
+    final chat = codec.commitBatch(store, characterId: 'card', plan: plan).chatIds.single;
+    final nodes = store.allNodes(chat);
+    expect(nodes, hasLength(46));
+    for (final node in nodes) {
+      final text = node.message.text;
+      final slot = text.startsWith('side ') ? 190 : int.parse(text.split(' ').last);
+      expect(store.nodeState(chat, node.message.nodeId)['messageVariables'], {'slot': slot});
+    }
+    final side = store.search('side', chatId: chat).single;
+    expect(side.text, 'side entry 19');
+    store.selectNode(chat, side.nodeId);
+    expect(store.path(chat), hasLength(20));
+    expect(store.path(chat).last.nodeId, side.nodeId);
+    final restored = load(codec.exportChat(store, chat));
+    expect(_tree(store, restored), _tree(store, chat));
   });
 
   test('a 2005-node chain imports and exports without recursive tree traversal', () {

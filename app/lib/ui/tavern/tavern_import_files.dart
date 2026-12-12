@@ -1,7 +1,6 @@
-// 导入 › 从文件 (docs/design/roleplay-roadmap.md §4): one door. Each picked
-// file goes where it belongs — cards to the shelf, presets, lorebooks and
-// regex to the library, an ST quick reply set to 快速回复, a chat to the
-// character it names — and one non-card file opens its 体检.
+// 导入 › 从文件: one door. Each picked file goes where it belongs — cards to the shelf, presets, lorebooks and
+// regex to the library, 酒馆助手 scripts to 脚本库, an ST quick reply set to
+// 快速回复, a chat to the character it names — and one non-card file opens its 体检.
 
 import 'dart:async';
 import 'dart:convert';
@@ -20,8 +19,8 @@ import '../common/brief_notice.dart';
 import 'tavern_chat_files.dart';
 import 'tavern_lorebooks_page.dart';
 import 'tavern_presets_page.dart';
-import 'tavern_regex_page.dart';
 import 'tavern_report_page.dart';
+import 'tavern_scripts_page.dart' show tavernScriptCount;
 
 /// Picks files and takes each in where it belongs, saying how each went. The
 /// first card taken in is returned (its page opens); a single other file
@@ -31,9 +30,10 @@ Future<TavernCharacter?> importTavernFiles(BuildContext context, WidgetRef ref) 
   final messenger = ScaffoldMessenger.maybeOf(context);
   final navigator = Navigator.of(context);
   final tavern = ref.read(tavernProvider);
-  final picked = await ref.read(tavernChatPickerProvider)();
+  final picked = await pickTavernFiles(context, ref);
   if (picked.isEmpty) return null;
   TavernCharacter? card;
+  var regexChanged = false;
   ({TavernImportKind kind, String id, String name})? report;
   for (final file in picked) {
     String notice;
@@ -55,6 +55,7 @@ Future<TavernCharacter?> importTavernFiles(BuildContext context, WidgetRef ref) 
           notice = l10n.tavernLorebookImported(result.book.name, result.book.entryCount);
         case TavernFileKind.regex:
           final result = await tavern.importRegexScripts(tavernTextOf(file.bytes));
+          if (result.scripts.isNotEmpty) regexChanged = true;
           if (result.scripts case [final script]) {
             final name = script.name.isEmpty ? l10n.tavernRegexUnnamed : script.name;
             report = (kind: TavernImportKind.regex, id: script.id, name: name);
@@ -62,15 +63,10 @@ Future<TavernCharacter?> importTavernFiles(BuildContext context, WidgetRef ref) 
           notice = l10n.tavernRegexImported(result.scripts.length);
         case TavernFileKind.quickReplies:
           final (:replies, :skipped) = tavernQuickRepliesOf(file.bytes);
-          final kept = ref.read(tavernQuickRepliesProvider);
-          final added = [
-            for (final r in {...replies})
-              if (!kept.contains(r)) r,
-          ];
-          if (added.isNotEmpty) await ref.read(tavernQuickRepliesProvider.notifier).set([...kept, ...added]);
+          final added = await ref.read(tavernQuickRepliesProvider.notifier).addImported(replies);
           notice = skipped == 0
-              ? l10n.tavernQuickRepliesAdded(added.length)
-              : l10n.tavernQuickRepliesAddedSkipped(added.length, skipped);
+              ? l10n.tavernQuickRepliesAdded(added)
+              : l10n.tavernQuickRepliesAddedSkipped(added, skipped);
         case TavernFileKind.chat:
           notice = await _importChat(ref, tavern, file, l10n);
         case TavernFileKind.stTheme:
@@ -84,6 +80,9 @@ Future<TavernCharacter?> importTavernFiles(BuildContext context, WidgetRef ref) 
             await ref.read(tavernSettingsProvider.notifier).setPalette(TavernPalette.st);
             notice = l10n.tavernStThemeImported(theme.name);
           }
+        case TavernFileKind.helperScripts:
+          final added = await tavern.importGlobalScripts(tavernTextOf(file.bytes));
+          notice = l10n.tavernScriptsImported(tavernScriptCount(added));
         case TavernFileKind.unknown:
           notice = l10n.tavernImportUnknown(file.fileName);
       }
@@ -95,8 +94,8 @@ Future<TavernCharacter?> importTavernFiles(BuildContext context, WidgetRef ref) 
   }
   ref
     ..invalidate(tavernPresetSelectionProvider)
-    ..invalidate(tavernLorebooksProvider)
-    ..invalidate(tavernRegexProvider);
+    ..invalidate(tavernLorebooksProvider);
+  if (regexChanged) ref.invalidate(tavernDisplayRulesProvider);
   if (picked.length == 1 && card == null && report != null && navigator.mounted) {
     unawaited(navigator.push(TavernImportReportPage.route(kind: report.kind, assetId: report.id, name: report.name)));
   }

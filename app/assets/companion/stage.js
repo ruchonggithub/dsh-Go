@@ -18,6 +18,16 @@
   const Fw = window.CubismFw;
   const query = new URLSearchParams(location.search);
   const FLOAT = query.get('mode') === 'float';
+  const COVER = query.get('mode') === 'cover';
+  // Where the person last pinched her to in the room (size and place), kept by
+  // the app per character; null until they ever do.
+  let roomView = (() => {
+    const zoom = Number(query.get('viewZoom'));
+    if (!(zoom > 0)) return null;
+    const x = Number(query.get('viewX'));
+    const y = Number(query.get('viewY'));
+    return { zoom, x: Number.isFinite(x) ? x : 0, y: Number.isFinite(y) ? y : 0 };
+  })();
   const floatAbort = FLOAT ? new AbortController() : null;
   let floatDisposed = false;
   let loadingModel = null;
@@ -26,9 +36,13 @@
   const SHADERS = `${PACK}runtime/shaders/`;
   const MAX_TEXTURE = Number(query.get('maxTexture')) || 4096;
   let REDUCED = query.get('reduceMotion') === '1';
-  // Float draws at the screen's own density: its viewport is at most 640 view px tall, and a
-  // 1x buffer stretched over a 3x screen reads as out of focus.
-  const DPR_CAP = FLOAT ? 4 : 2;
+  // Both draw at the screen's own density (phones are about 3x): a 2x buffer
+  // stretched over a 3x screen reads as out of focus. The room sheds resolution
+  // itself when frames can't keep up (`quality` below). A device budget from the
+  // app (`dpr`, iOS) caps both canvases, this one and scene.js's.
+  const LOW_GPU = query.get('gpuBudget') === 'low';
+  const BUDGET_DPR = Number(query.get('dpr'));
+  const DPR_CAP = Math.min(FLOAT ? (LOW_GPU ? 2 : 4) : 3, BUDGET_DPR > 0 ? Math.max(0.5, BUDGET_DPR) : Infinity);
   // Clip masks: the renderer packs them into textures of four channels, at
   // most 36 different masks in one texture, 32 each when there are several.
   // A model that needs more (a detailed one: 49 for 大肥鱼 4096) gets more
@@ -48,6 +62,8 @@
   const reefFar = document.querySelector('.reef.far');
   const reefNear = document.querySelector('.reef.near');
   const sun = document.querySelector('.sun');
+  const shafts = [...(document.querySelectorAll?.('.shafts i') ?? [])];
+  const whale = document.querySelector('.whale');
   const props = {
     snack: document.getElementById('prop-snack'),
     play: document.getElementById('prop-play'),
@@ -170,7 +186,7 @@
     legs: { emotion: 'confused', hold: 1500, action: 'tilt' },
   };
 
-  // ── Fitting any model (docs/design/companion-adapt.md) ──────────────────
+  // ── Fitting any model (docs/design/companion.md) ────────────────────────
 
   /** The parameters her life moves, each with the range it writes in. */
   const STANDARD = {
@@ -570,7 +586,6 @@
     tick(dt, animate) {
       const core = this._model;
       core.loadParameters();
-      core.saveParameters();
       animate.before(this, dt);
       // One of its own motions, while it plays, takes over from the pose she
       // keeps herself; expressions and physics still come after.
@@ -684,22 +699,20 @@
 
   async function loadTexture(gl, url, sizes) {
     const blob = await (await fetch(url, { signal: floatAbort?.signal })).blob();
-    const size = await createImageBitmap(blob);
-    if (floatDisposed) { size.close(); throw new Error('float_disposed'); }
-    sizes?.push([size.width, size.height]);
-    const limit = Math.min(MAX_TEXTURE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
-    const scale = Math.min(1, limit / Math.max(size.width, size.height));
-    const width = Math.round(size.width * scale);
-    const height = Math.round(size.height * scale);
-    size.close();
-    const bitmap = await createImageBitmap(blob, {
-      resizeWidth: width,
-      resizeHeight: height,
-      resizeQuality: 'high',
-      premultiplyAlpha: 'premultiply',
-      colorSpaceConversion: 'none',
-    });
+    const options = { premultiplyAlpha: 'premultiply', colorSpaceConversion: 'none' };
+    // One decode when it fits; only an oversized image is decoded again, scaled.
+    let bitmap = await createImageBitmap(blob, options);
     if (floatDisposed) { bitmap.close(); throw new Error('float_disposed'); }
+    sizes?.push([bitmap.width, bitmap.height]);
+    const limit = Math.min(MAX_TEXTURE, gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    const scale = limit / Math.max(bitmap.width, bitmap.height);
+    if (scale < 1) {
+      const resizeWidth = Math.round(bitmap.width * scale);
+      const resizeHeight = Math.round(bitmap.height * scale);
+      bitmap.close();
+      bitmap = await createImageBitmap(blob, { ...options, resizeWidth, resizeHeight, resizeQuality: 'high' });
+      if (floatDisposed) { bitmap.close(); throw new Error('float_disposed'); }
+    }
     const texture = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
@@ -815,6 +828,10 @@
       const y = Number(query.get('floatY'));
       camera.zoom = zoom > 0 && zoom <= 4 ? zoom : 0.9;
       camera.y = Number.isFinite(y) ? clamp(y, -1, 1) : 0;
+    } else if (!COVER && roomView) {
+      camera.zoom = clamp(roomView.zoom, 0.55, 3.2);
+      camera.x = clamp(roomView.x, -2, 2);
+      camera.y = clamp(roomView.y, -2, 2);
     }
   }
 
@@ -1433,6 +1450,82 @@
 
   const camera = { zoom: 1.2, x: 0, y: 0 };
 
+  // Where the app has put her (`place`): the whole room; the top of the screen
+  // over the half log; her head and shoulders in the full log's little window.
+  // A scale and a shift after the camera, in clip space, eased so she glides
+  // there. The person's pinch is the room's alone. `lean` is how much of her
+  // drift sideways (resting, reaching, the phone's tilt) she keeps: none in the
+  // window, where it would carry her half out of it.
+  const placed = { s: 1, x: 0, y: 0, lean: 1 };
+  let placeTarget = { s: 1, x: 0, y: 0, lean: 1 };
+  let placeMode = 'room';
+  let placeArgs = null;
+  // Eased at this rate: quicker while the person moves her in the window by hand.
+  let placeRate = 9;
+
+  const placing = () =>
+    Math.abs(placeTarget.s - placed.s) > 0.001 ||
+    Math.abs(placeTarget.x - placed.x) > 0.001 ||
+    Math.abs(placeTarget.y - placed.y) > 0.001 ||
+    Math.abs(placeTarget.lean - placed.lean) > 0.001;
+
+  // Settled in the full log's window, a small ball over an opaque page: thirty
+  // frames hold her there, and the water behind her rests.
+  const windowed = () => placeMode === 'portrait' && !placing();
+
+  /** Her drawn extent sideways and down from `from` (model space), and her top and bottom. */
+  function drawnExtent(from = -Infinity) {
+    const { core, matrix } = model;
+    let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+    for (let i = 0; i < core.getDrawableCount(); i++) {
+      if (core.getDrawableOpacity(i) <= 0 || !core.getDrawableDynamicFlagIsVisible(i)) continue;
+      const vertices = core.getDrawableVertices(i);
+      for (let j = 0; j < vertices.length; j += 2) {
+        const y = matrix.transformY(vertices[j + 1]);
+        bottom = Math.min(bottom, y);
+        top = Math.max(top, y);
+        if (y < from) continue;
+        const x = matrix.transformX(vertices[j]);
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+      }
+    }
+    return { left, right, bottom, top };
+  }
+
+  function placeTargetFor() {
+    if (placeMode === 'top') {
+      const share = clamp(Number(placeArgs?.share) || 0.45, 0.2, 1);
+      return { s: share, x: 0, y: 1 - share, lean: 1 };
+    }
+    const room = { s: 1, x: 0, y: 0, lean: 1 };
+    if (placeMode !== 'portrait' || !model) return room;
+    // Her upper half: the top of her drawn extent (the default zones put head
+    // and face in the top 30%) down to about her waist, the top of her hair
+    // just inside the window and the rest running out at its bottom. Centred
+    // on what the window shows of her, not on all of her: a tail or a long
+    // lock of hair to one side would push her head off the middle.
+    const { bottom, top } = drawnExtent();
+    const height = top - bottom;
+    const half = 0.42 * height;
+    const { left, right } = drawnExtent(top - half);
+    const rect = canvas.getBoundingClientRect();
+    const radius = Number(placeArgs?.r);
+    if (!(height > 0) || !(right >= left) || !(radius > 0) || !(rect.width > 0) || !(rect.height > 0)) return room;
+    const aspect = canvas.height / (canvas.width || 1);
+    const hx = ((left + right) / 2 - camera.x) * camera.zoom * aspect;
+    const hy = (top - half * 0.46 - camera.y) * camera.zoom;
+    // Moved and grown in the window by the person: `dx`, `dy` in the window's
+    // radii (right, down), `zoom` times her own framing.
+    const zoom = clamp(Number(placeArgs.zoom) || 1, 0.5, 3);
+    const dx = clamp(Number(placeArgs.dx) || 0, -2, 2);
+    const dy = clamp(Number(placeArgs.dy) || 0, -2, 2);
+    const s = clamp((((radius / rect.height) * 4 * 1.04) / (half * camera.zoom)) * zoom, 0.05, 12);
+    const wx = ((Number(placeArgs.cx) + dx * radius) / rect.width) * 2 - 1;
+    const wy = 1 - ((Number(placeArgs.cy) + dy * radius) / rect.height) * 2;
+    return { s, x: wx - s * hx, y: wy - s * hy, lean: 0 };
+  }
+
   function modelLift() {
     const float = REDUCED ? 0 : Math.sin(life.time * 0.85) * 0.011;
     return life.hop.x * 0.12 + float - home.rest * 0.025;
@@ -1440,7 +1533,7 @@
 
   /** Where she is sideways: at home, reaching, and carried a little by the water. */
   function modelShift() {
-    return home.rest * 0.07 + home.reach + life.sway.x * 0.05;
+    return (home.rest * 0.07 + home.reach + life.sway.x * 0.05) * placed.lean;
   }
 
   function projection() {
@@ -1449,17 +1542,18 @@
     const hopY = modelLift();
     const lean = modelShift();
     const m = new Fw.CubismMatrix44();
-    const sx = camera.zoom * aspect;
-    const sy = camera.zoom;
-    m.setMatrix(new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, (lean - camera.x) * sx, -camera.y * sy + hopY, 0, 1]));
+    const { s, x: px, y: py } = placed;
+    const sx = camera.zoom * aspect * s;
+    const sy = camera.zoom * s;
+    m.setMatrix(new Float32Array([sx, 0, 0, 0, 0, sy, 0, 0, 0, 0, 1, 0, (lean - camera.x) * sx + px, -camera.y * sy + hopY * s + py, 0, 1]));
     return m;
   }
 
   /** Client coordinates → model-matrix space. */
   function toModel(clientX, clientY) {
     const rect = canvas.getBoundingClientRect();
-    const cx = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const cy = 1 - ((clientY - rect.top) / rect.height) * 2;
+    const cx = (((clientX - rect.left) / rect.width) * 2 - 1 - placed.x) / placed.s;
+    const cy = (1 - ((clientY - rect.top) / rect.height) * 2 - placed.y) / placed.s;
     const aspect = canvas.height / canvas.width;
     return {
       x: cx / (camera.zoom * aspect) + camera.x - modelShift(),
@@ -1471,8 +1565,8 @@
   function toScreen(x, y) {
     const rect = canvas.getBoundingClientRect();
     const aspect = canvas.height / (canvas.width || 1);
-    const cx = (x - camera.x + modelShift()) * camera.zoom * aspect;
-    const cy = (y - camera.y) * camera.zoom + modelLift();
+    const cx = (x - camera.x + modelShift()) * camera.zoom * aspect * placed.s + placed.x;
+    const cy = ((y - camera.y) * camera.zoom + modelLift()) * placed.s + placed.y;
     return [((cx + 1) / 2) * rect.width, ((1 - cy) / 2) * rect.height];
   }
 
@@ -1502,7 +1596,7 @@
   // ── Touch ───────────────────────────────────────────────────────────────
 
   const pointers = new Map();
-  const gesture = { pinch: 0, zoom: 0, midX: 0, midY: 0, camX: 0, camY: 0 };
+  const gesture = { pinching: false, pinch: 0, zoom: 0, midX: 0, midY: 0, camX: 0, camY: 0 };
   let press = null;
   const taps = [];
 
@@ -1525,7 +1619,7 @@
     touched();
     if (pointers.size === 2) {
       const info = pinchInfo();
-      Object.assign(gesture, { pinch: info.distance, zoom: camera.zoom, midX: info.midX, midY: info.midY, camX: camera.x, camY: camera.y });
+      Object.assign(gesture, { pinching: true, pinch: info.distance, zoom: camera.zoom, midX: info.midX, midY: info.midY, camX: camera.x, camY: camera.y });
       // A second finger means zooming: no hug, and a carried snack goes back.
       if (press) clearTimeout(press.hugTimer);
       if (press?.dragging) {
@@ -1621,6 +1715,7 @@
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     touched();
     if (pointers.size === 2) {
+      if (placeMode !== 'room') return;
       const info = pinchInfo();
       camera.zoom = clamp(gesture.zoom * (info.distance / (gesture.pinch || 1)), 0.55, 3.2);
       const rect = canvas.getBoundingClientRect();
@@ -1662,6 +1757,14 @@
 
   function endPointer(e) {
     if (!pointers.delete(e.pointerId)) return;
+    // A pinch let go: this is where she stays, next visit too.
+    if (gesture.pinching && pointers.size < 2) {
+      gesture.pinching = false;
+      if (placeMode === 'room') {
+        roomView = { zoom: camera.zoom, x: camera.x, y: camera.y };
+        post({ type: 'view', ...roomView });
+      }
+    }
     if (!press || press.id !== e.pointerId) return;
     const quick = e.type === 'pointerup' && e.timeStamp - press.at < 420 && press.travel < 14;
     clearTimeout(press.hugTimer);
@@ -1745,6 +1848,7 @@
     // Her voice from a speech API: how loud it is every frameMs, from now.
     loudness: ({ levels, frameMs }) => {
       const valid = Array.isArray(levels) && levels.length && levels.every(Number.isFinite);
+      if (valid) life.speech = 0; // The new clip replaces the previous line's estimated rhythm.
       life.voice = valid ? { levels: levels.map((v) => clamp(v, 0, 1)), frameMs: Math.max(10, frameMs || 40), start: performance.now() } : null;
       touched();
     },
@@ -1769,6 +1873,11 @@
       adapter = await loadAdapter();
       model.adapt(character, adapter);
       applyCharacter();
+      // Its framing may have moved the camera her window was worked out for.
+      if (placeMode !== 'room') {
+        placeTarget = placeTargetFor();
+        if (REDUCED) Object.assign(placed, placeTarget);
+      }
       post({ type: 'adapted', probe: probeReport() });
     },
     // Her invitation (shown in Flutter): a look at the cushion, bubbles from it
@@ -1779,6 +1888,31 @@
       home.beckon = prop && props[prop] ? { prop, next: 0 } : null;
     },
     prop: ({ name }) => showProp(name),
+    covered: ({ on }) => {
+      covered = on === true;
+    },
+    backdrop: ({ mode }) => {
+      if (mode === 'custom') {
+        document.documentElement.dataset.backdrop = 'custom';
+      } else {
+        delete document.documentElement.dataset.backdrop;
+        lastParallax = null;
+        if (!FLOAT && !COVER) water(performance.now());
+      }
+    },
+    // Where her log leaves room for her: 'room' (all of it), 'top' (`share` of
+    // the screen from the top) or 'portrait' (a window at `cx`, `cy`, radius `r`,
+    // in CSS pixels of the stage).
+    // `dx`, `dy` and `zoom` move her in that window (see placeTargetFor), and
+    // `quick` has her follow a finger doing it.
+    place: (args) => {
+      placeMode = args.mode === 'top' || args.mode === 'portrait' ? args.mode : 'room';
+      placeArgs = args;
+      placeRate = args.quick ? 36 : 9;
+      placeTarget = placeTargetFor();
+      if (REDUCED) Object.assign(placed, placeTarget);
+      touched();
+    },
     pause: () => {
       nativePaused = true;
       pause();
@@ -1801,11 +1935,33 @@
   let drawn = 0;
   let fpsAt = performance.now();
   let fps = 0;
-  // Share of the full resolution drawn: steps down while frames can't keep
-  // up with what was asked (an old phone, a heavy model), never below half.
-  let quality = 1;
+  // Share of the full resolution drawn: steps down while frames come late
+  // (an old phone, a heavy model), never below half, and back up once they
+  // keep time again. A frame is late against the rate asked when it was drawn,
+  // so a second that is part busy (60) and part idle (30) isn't counted slow.
+  // It starts where it last settled on this phone (`quality`, kept by the app),
+  // so a phone that can't hold full resolution doesn't stutter down to it on
+  // every visit, and one that can is never held back by a guess.
+  let quality = clamp(Number(query.get('quality')) || 1, 0.5, 1);
+  // The app keeps the level that held: a step down at once, a step up once it
+  // has kept time for a minute's worth of seconds at the full rate.
+  let holdSeconds = 0;
+  const settled = () => post({ type: 'quality', value: Math.round(quality * 100) / 100 });
   let slowSeconds = 0;
-  let asked = 30;
+  let quickSeconds = 0;
+  let late = 0;
+  // A second with frames asked at twelve (asleep, under the log) can say she's
+  // slow but not that she keeps up: twelve frames are easy at any resolution.
+  let easySecond = false;
+  // Ten quiet seconds earn the next step up; a step up that turns slow again
+  // before it has held makes the next try wait twice as long (to five minutes),
+  // so a phone that only keeps up while she idles doesn't stutter every time she
+  // moves just to find that out again.
+  let upAfter = 10;
+  // Flutter's full-screen blur over her (the log): she's barely seen, so drawn slowly.
+  let covered = false;
+  // Loading the model (texture upload, mipmaps) stalls a few frames; not the phone's pace.
+  let settleUntil = 0;
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, DPR_CAP) * quality;
@@ -1815,6 +1971,66 @@
     canvas.width = width;
     canvas.height = height;
     model?.setRenderTargetSize(width, height);
+    // Her window was framed for the old shape.
+    if (placeMode === 'portrait') {
+      placeTarget = placeTargetFor();
+      if (REDUCED) Object.assign(placed, placeTarget);
+    }
+  }
+
+  function drawCharacter(view) {
+    gl.viewport(0, 0, canvas.width, canvas.height);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    model.draw(view, [0, 0, canvas.width, canvas.height]);
+  }
+
+  // Frame the actual visible drawables, not the room's camera or model canvas.
+  function coverView() {
+    const { core, matrix } = model;
+    let left = Infinity, right = -Infinity, bottom = Infinity, top = -Infinity;
+    for (let i = 0; i < core.getDrawableCount(); i++) {
+      if (core.getDrawableOpacity(i) <= 0 || !core.getDrawableDynamicFlagIsVisible(i)) continue;
+      const vertices = core.getDrawableVertices(i);
+      for (let j = 0; j < vertices.length; j += 2) {
+        const x = matrix.transformX(vertices[j]);
+        const y = matrix.transformY(vertices[j + 1]);
+        left = Math.min(left, x);
+        right = Math.max(right, x);
+        bottom = Math.min(bottom, y);
+        top = Math.max(top, y);
+      }
+    }
+    const span = Math.max(right - left, top - bottom);
+    if (!Number.isFinite(span) || span <= 0) throw new Error('cover bounds');
+    const s = 1.8 / span;
+    return new Float32Array([s, 0, 0, 0, 0, s, 0, 0, 0, 0, 1, 0, -(left + right) * s / 2, -(top + bottom) * s / 2, 0, 1]);
+  }
+
+  async function captureCover() {
+    const framing = coverView();
+    const view = new Fw.CubismMatrix44();
+    const pixels = new Uint8Array(canvas.width * canvas.height * 4);
+    // Cubism loads shaders asynchronously. Probe only this neutral pose, not
+    // an animation, and return the first draw that actually contains pixels.
+    for (let i = 0; i < 25; i++) {
+      if (gl.isContextLost()) throw new Error('cover context');
+      view.setMatrix(framing); // StageModel.draw multiplies in the model matrix.
+      drawCharacter(view);
+      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+      if (pixels.some((value, index) => (index & 3) === 3 && value !== 0)) {
+        // It must be serialized in the draw task, before WebGL clears it.
+        const prefix = 'data:image/png;base64,';
+        const image = canvas.toDataURL('image/png');
+        if (!image.startsWith(prefix)) throw new Error('cover png');
+        post({ type: 'cover', png: image.slice(prefix.length) });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 120));
+    }
+    throw new Error('cover empty');
   }
 
   function render(ts) {
@@ -1832,47 +2048,78 @@
       model?.moving ||
       life.patting ||
       home.show !== null ||
+      placing() ||
       scene.busy();
-    const target = life.sleep > 0.9 ? 12 : busy ? 60 : 30;
-    asked = Math.max(asked, target);
+    const target = life.sleep > 0.9 || covered ? 12 : busy && !windowed() ? 60 : 30;
     if (ts - last < 1000 / target - 2) return;
+    // Over half a second is a gap (paused, hidden, waking), not a late frame.
+    const gap = ts - last;
+    if (gap > 1500 / target && gap < 500) late++;
+    if (target < 30) easySecond = true;
     const dt = clamp((ts - last) / 1000, 0.001, 0.05);
     last = ts;
     life.hop.step(0, dt);
     resize();
+    if (placing()) {
+      const k = 1 - Math.exp(-dt * placeRate);
+      placed.s += (placeTarget.s - placed.s) * k;
+      placed.x += (placeTarget.x - placed.x) * k;
+      placed.y += (placeTarget.y - placed.y) * k;
+      placed.lean += (placeTarget.lean - placed.lean) * k;
+    }
     model.tick(dt, animate);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    model.draw(projection(), [0, 0, canvas.width, canvas.height]);
+    drawCharacter(projection());
     moodMarks(ts);
     scene.step(dt, life.body.x.x + tilt.sx * 0.8);
     parallax(dt);
+    water(ts);
     drawn++;
     if (ts - fpsAt > 1000) {
       // A gap (paused, hidden) says nothing about how fast she draws.
       if (ts - fpsAt < 2000) {
         fps = (drawn * 1000) / (ts - fpsAt);
-        slowSeconds = fps < Math.min(asked, 60) * 0.7 ? slowSeconds + 1 : 0;
-        if (slowSeconds >= 3 && quality > 0.5) {
-          quality = Math.max(0.5, quality - 0.15);
-          slowSeconds = 0;
+        if (ts >= settleUntil && drawn > 0) {
+          const share = late / drawn;
+          slowSeconds = share > 0.3 ? slowSeconds + 1 : 0;
+          // A handful of frames can say she's slow (a very slow phone draws only
+          // a few a second) but not that she keeps time.
+          quickSeconds = drawn >= 5 && share < 0.1 && !easySecond ? quickSeconds + 1 : 0;
+          if (slowSeconds >= 3 && quality > 0.5) {
+            quality = Math.max(0.5, quality - 0.15);
+            slowSeconds = 0;
+            // Once per step up that didn't hold, however far it then falls.
+            if (holdSeconds > 0) upAfter = Math.min(upAfter * 2, 300);
+            holdSeconds = 0;
+            settled();
+          } else if (quickSeconds >= upAfter && quality < 1) {
+            quality = Math.min(1, quality + 0.15);
+            quickSeconds = 0;
+            holdSeconds = 60;
+          } else if (holdSeconds > 0 && quickSeconds > 0 && --holdSeconds === 0) {
+            settled();
+          }
         }
       }
       drawn = 0;
+      late = 0;
+      easySecond = false;
       fpsAt = ts;
-      asked = 12;
     }
   }
 
   const floatGate = FLOAT ? new window.CompanionFloat.FrameGate() : null;
+  const floatBounds = FLOAT ? new window.CompanionFloat.BoundsFollower() : null;
+  const FLOAT_BOUNDS_IDLE_MS = 200;
+  const FLOAT_BOUNDS_ACTIVE_MS = 100;
   let floatPixels = null;
-  let floatBoundsKey = '';
   let floatState = null;
   let floatEmotion = 'calm';
   let floatGazeUntil = 0;
+  let floatHasBounds = false;
+  let floatBoundsDirty = true;
+  let floatBoundsReadAt = -Infinity;
+  let floatLastW = 0;
+  let floatLastH = 0;
 
   function setFloatState(state, reduced) {
     if (typeof reduced === 'boolean' && reduced !== REDUCED) {
@@ -1884,6 +2131,7 @@
     }
     if (state === floatState) return;
     floatState = state;
+    floatBoundsDirty = true;
     const effect = window.CompanionFloat.stateEffect(state, authored.emotions, authored.actions);
     life.actions.clear();
     model.stopMotions();
@@ -1896,29 +2144,37 @@
   function renderFloat(ts) {
     if (paused || floatDisposed || document.hidden || !model) return;
     frame = requestAnimationFrame(render);
-    if (!floatGate.take(ts)) return;
+    // Asleep on the desktop she breathes slowly: twelve frames, as in the room.
+    if (!floatGate.take(ts, life.sleep > 0.9 ? 12 : 30)) return;
     try {
       const dt = clamp((ts - last) / 1000, 0.001, 0.05);
       last = ts;
       resize();
       if (floatGazeUntil && ts > floatGazeUntil) { floatGazeUntil = 0; life.pointer = null; }
       model.tick(dt, animate);
-      gl.viewport(0, 0, canvas.width, canvas.height);
-      gl.clearColor(0, 0, 0, 0);
-      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      gl.enable(gl.BLEND);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-      model.draw(projection(), [0, 0, canvas.width, canvas.height]);
-      // Read in this draw task; preserveDrawingBuffer is unnecessary. The native
-      // viewport is fixed and small, so the buffer stays small at device density.
-      const length = canvas.width * canvas.height * 4;
-      if (floatPixels?.length !== length) floatPixels = new Uint8Array(length);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, floatPixels);
-      const bounds = window.CompanionFloat.opaqueBounds(floatPixels, canvas.width, canvas.height);
-      const message = { type: 'floatBounds', width: canvas.width, height: canvas.height, bounds };
-      const key = JSON.stringify(message);
-      if (key !== floatBoundsKey) { floatBoundsKey = key; post(message); }
+      drawCharacter(projection());
+      if (canvas.width !== floatLastW || canvas.height !== floatLastH) {
+        floatLastW = canvas.width;
+        floatLastH = canvas.height;
+        floatBoundsDirty = true;
+      }
+      // After the first non-null bounds, throttle GPU readPixels (~5 Hz idle, ~10 Hz
+      // during actions) and always read immediately on resize, state change or tap.
+      const interval = life.actions.size > 0 || model.moving ? FLOAT_BOUNDS_ACTIVE_MS : FLOAT_BOUNDS_IDLE_MS;
+      if (!floatHasBounds || floatBoundsDirty || ts - floatBoundsReadAt >= interval) {
+        // Read in this draw task; preserveDrawingBuffer is unnecessary. The native
+        // viewport is fixed and small, so the buffer stays small at device density.
+        const length = canvas.width * canvas.height * 4;
+        if (floatPixels?.length !== length) floatPixels = new Uint8Array(length);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.readPixels(0, 0, canvas.width, canvas.height, gl.RGBA, gl.UNSIGNED_BYTE, floatPixels);
+        const bounds = window.CompanionFloat.opaqueBounds(floatPixels, canvas.width, canvas.height);
+        floatBoundsReadAt = ts;
+        floatBoundsDirty = false;
+        if (bounds) floatHasBounds = true;
+        const box = floatBounds.next(bounds, canvas.width, canvas.height);
+        if (box !== undefined) post({ type: 'floatBounds', width: canvas.width, height: canvas.height, bounds: box });
+      }
       drawn++;
       if (ts - fpsAt >= 1000) { fps = drawn * 1000 / (ts - fpsAt); drawn = 0; fpsAt = ts; }
     } catch (_) { floatFailed('companion_render_failed'); }
@@ -1927,6 +2183,7 @@
   /** A tap from the native window, in 0–1 of the viewport: the room's tap, without its marks. */
   function floatTap(x, y) {
     if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    floatBoundsDirty = true;
     const rect = canvas.getBoundingClientRect();
     const clientX = rect.left + clamp(x, 0, 1) * rect.width;
     const clientY = rect.top + clamp(y, 0, 1) * rect.height;
@@ -1987,7 +2244,7 @@
   // however the phone is being held: a window into the water, not a level.
   const tilt = { x: 0, y: 0, sx: 0, sy: 0, beta: null, gamma: null };
   if (!FLOAT) window.addEventListener('deviceorientation', (e) => {
-    if (REDUCED || e.beta == null || e.gamma == null) return;
+    if (REDUCED || paused || e.beta == null || e.gamma == null) return;
     if (tilt.beta == null) {
       tilt.beta = e.beta;
       tilt.gamma = e.gamma;
@@ -2040,9 +2297,12 @@
     post({ type: 'touch', zone: 'body', kind: 'shake' });
   }
 
+  const sceneHidden = () =>
+    document.documentElement.dataset.bare === '1' || document.documentElement.dataset.backdrop === 'custom';
+
   /** The far water moves a touch less than she does: depth, not a parallax show. */
   function parallax(dt) {
-    if (REDUCED) return;
+    if (REDUCED || sceneHidden() || windowed()) return;
     tilt.sx += (tilt.x - tilt.sx) * Math.min(1, dt * 5);
     tilt.sy += (tilt.y - tilt.sy) * Math.min(1, dt * 5);
     const x = Math.round((life.body.x.x * 4 + tilt.sx * 9) * 10) / 10;
@@ -2053,6 +2313,66 @@
     reefFar.style.transform = `translate3d(${-x * 0.7}px, ${-y * 0.6}px, 0)`;
     reefNear.style.transform = `translate3d(${-x * 1.5}px, ${-y * 1.2}px, 0)`;
     sun.style.transform = `translate3d(${x * 0.4}px, ${y * 0.3}px, 0)`;
+  }
+
+  // The light shafts and the whale move on the frames she's drawn anyway. As CSS
+  // animations they kept their own clock, and with it the whole page, and the
+  // frosted glass Flutter lays over it, redrawing at the screen's full rate
+  // (up to 120) while she idles at thirty. A shaft sways three degrees in about
+  // twenty seconds and the whale crosses in thirty-seven: thirty steps a second,
+  // or twelve while she sleeps, look the same.
+  const SHAFTS = [
+    // tilt (deg), period (s), how far into its sway it starts (s)
+    [13, 21, 0],
+    [6, 27, 9],
+    [-3, 17, 4],
+    [-11, 24, 15],
+  ];
+  const WHALE_S = 74;
+  const looks = new Map();
+  // The app's reduced motion and a bare page are fixed at load; the system's own
+  // setting can change while she's open, so that one is asked on every frame.
+  const stillPage = FLOAT || REDUCED || document.documentElement.dataset.bare === '1';
+  const reduceQuery = (!FLOAT && window.matchMedia?.('(prefers-reduced-motion: reduce)')) || null;
+
+  function look(el, transform, opacity) {
+    if (!el?.style) return;
+    const was = looks.get(el);
+    if (was?.[0] === transform && was[1] === opacity) return;
+    looks.set(el, [transform, opacity]);
+    el.style.transform = transform;
+    el.style.opacity = opacity;
+  }
+
+  function water(ts) {
+    if (stillPage || sceneHidden() || reduceQuery?.matches) {
+      // Turned off while she's here: the water rests as it does without motion.
+      if (looks.size > 0) {
+        for (const el of looks.keys()) {
+          el.style.transform = '';
+          el.style.opacity = '';
+        }
+        looks.clear();
+      }
+      return;
+    }
+    if (windowed()) return;
+    const s = ts / 1000;
+    shafts.forEach((el, i) => {
+      const [tilt, period, start] = SHAFTS[i % SHAFTS.length];
+      // An ease in and out each way, back and forth.
+      const k = 0.5 - 0.5 * Math.cos((Math.PI * (s + start)) / period);
+      look(el, `rotate(${Math.round((tilt - 1.6 + 3.2 * k) * 20) / 20}deg)`, `${Math.round((0.55 + 0.45 * k) * 100) / 100}`);
+    });
+    // Out across the water in the first half of its round, then gone for the second.
+    const p = (((s + 38) % WHALE_S) + WHALE_S) % WHALE_S / WHALE_S;
+    const k = Math.min(1, p / 0.5);
+    const shown = p < 0.04 ? p / 0.04 : p < 0.46 ? 1 : p < 0.5 ? (0.5 - p) / 0.04 : 0;
+    look(
+      whale,
+      `translate3d(${Math.round((-24 + 144 * k) * 10) / 10}vw, ${Math.round((16 - 38 * k) * 4) / 4}px, 0)`,
+      `${Math.round(shown * 50) / 100}`,
+    );
   }
 
   function discardTransient() {
@@ -2102,6 +2422,7 @@
   }
 
   document.addEventListener('visibilitychange', () => {
+    if (COVER) return;
     if (FLOAT) {
       if (document.hidden) releaseFloat();
       else if (floatDisposed) post({ type: 'floatResume' });
@@ -2111,12 +2432,13 @@
   if (FLOAT) window.addEventListener('pagehide', releaseFloat);
 
   canvas.addEventListener('webglcontextlost', (e) => {
+    if (COVER) return;
     e.preventDefault();
     if (FLOAT) {
       if (!floatDisposed) floatFailed('companion_context_lost');
     } else pause();
   });
-  canvas.addEventListener('webglcontextrestored', () => { if (!FLOAT) location.reload(); });
+  canvas.addEventListener('webglcontextrestored', () => { if (!FLOAT && !COVER) location.reload(); });
 
   /** The water follows the hour. */
   function timeOfDay(hour) {
@@ -2143,16 +2465,21 @@
   async function boot() {
     const started = performance.now();
     if (REDUCED) document.documentElement.dataset.motion = 'reduced';
-    applyTimeOfDay();
-    if (!FLOAT) {
+    if (!COVER) applyTimeOfDay();
+    if (!FLOAT && !COVER) {
       scene.resize();
       window.addEventListener('resize', () => scene.resize());
+      // The water already where it will be on her first frame.
+      water(performance.now());
     }
+    let coverModel = null;
     try {
       const response = await fetch(`${CHARACTER}character.json`, { signal: floatAbort?.signal });
       character = response.ok ? await response.json() : {};
-      adapter = await loadAdapter();
-      applyCharacter();
+      if (!COVER) {
+        adapter = await loadAdapter();
+        applyCharacter();
+      }
       if (floatDisposed) return;
 
       Fw.CubismFramework.startUp(Object.assign(new Fw.Option(), { logFunction: () => {}, loggingLevel: Fw.LogLevel?.LogLevel_Off ?? 5 }));
@@ -2161,19 +2488,32 @@
       // MSAA costs a lot of fill on a phone (13 → 24 fps on an old one) and
       // shows little on a dense screen, where the canvas is drawn at 2×.
       const antialias = query.get('antialias') === '1' || (query.get('antialias') !== '0' && (window.devicePixelRatio || 1) < 1.5);
-      const options = { alpha: true, premultipliedAlpha: true, antialias, preserveDrawingBuffer: query.get('capture') === '1' };
+      // Cubism never depth-tests, so no depth buffer.
+      const options = { alpha: true, depth: false, premultipliedAlpha: true, antialias, preserveDrawingBuffer: !COVER && query.get('capture') === '1' };
       gl = canvas.getContext('webgl2', options) || canvas.getContext('webgl', options);
-      if (!gl || (FLOAT && !gl.getContextAttributes()?.alpha)) throw new Error('webgl');
-      canvas.width = canvas.height = 0;
-      resize();
+      if (!gl || ((FLOAT || COVER) && !gl.getContextAttributes()?.alpha)) throw new Error('webgl');
+      if (COVER) {
+        const side = clamp(Math.floor(Number(query.get('coverSide')) || 512), 1, 512);
+        canvas.width = canvas.height = side;
+      } else {
+        canvas.width = canvas.height = 0;
+        resize();
+      }
 
       const next = new StageModel();
+      if (COVER) coverModel = next;
       if (FLOAT) loadingModel = next;
       await next.load(gl, character);
+      if (COVER) {
+        model = next;
+        await captureCover();
+        return;
+      }
       if (floatDisposed) { loadingModel = null; next.release(); return; }
       next.adapt(character, adapter);
       model = next;
       loadingModel = null;
+      settleUntil = performance.now() + 3000;
       applyCharacter();
       applyTimeOfDay();
       if (!FLOAT) setInterval(applyTimeOfDay, 10 * 60 * 1000);
@@ -2210,6 +2550,11 @@
       post({ type: 'error', message: String(error?.message ?? error) });
       document.documentElement.dataset.ready = 'error';
       document.documentElement.dataset.error = String(error?.stack ?? error);
+    } finally {
+      if (COVER) {
+        try { coverModel?.release(); }
+        finally { gl?.getExtension('WEBGL_lose_context')?.loseContext(); }
+      }
     }
   }
 
@@ -2225,11 +2570,13 @@
 
   window.stage = {
     command(message) {
+      if (COVER) return;
       if (FLOAT) {
         if (message?.type === 'dispose' || message?.type === 'pause') releaseFloat();
         else if (!floatDisposed && model && message?.type === 'freeze') pause();
         else if (!floatDisposed && model && message?.type === 'thaw' && paused && !document.hidden) {
           paused = false;
+          floatBoundsDirty = true;
           delete document.documentElement.dataset.paused;
           last = performance.now();
           frame = requestAnimationFrame(render);

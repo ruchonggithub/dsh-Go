@@ -7,9 +7,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/app_info.dart';
-import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
+import '../../state/easter_egg_state.dart';
+import '../../state/entertainment_state.dart';
 import '../../state/star_prompt.dart' show starLinkOpenerProvider;
 import '../../state/update_state.dart';
 import '../shell/brand_mark.dart';
@@ -18,7 +20,9 @@ import '../star/star_prompt_dialog.dart' show openStarProject;
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../update/update_tiles.dart';
+import 'easter_egg_sheet.dart';
 import 'settings_widgets.dart';
+import 'stargazer_plaque.dart';
 
 /// The installed version as the app shows it: `0.9.6 (10271234)`.
 String installedVersionLabel(WidgetRef ref) {
@@ -39,6 +43,7 @@ class AboutPage extends ConsumerWidget {
     return AppPage.list(
       title: l10n.hubAbout,
       children: [
+        const StargazerPlaqueCard(),
         SettingsSection(
           children: [
             SettingsTile(
@@ -89,21 +94,23 @@ class AboutPage extends ConsumerWidget {
         SettingsSection(
           title: l10n.hubAboutAcknowledgements,
           children: [
-            _externalLink(
+            const _AuthorKnockTile(),
+            _authorLink(
               context,
               ref,
-              'about-upstream-project',
-              l10n.hubAboutUpstreamThanks,
-              AppInfo.upstreamRepositoryUrl,
-              title: AppInfo.author,
+              'about-author-website',
+              l10n.hubAboutWebsite,
+              AppInfo.authorWebsiteHost,
+              AppInfo.authorWebsiteUrl,
+              onVisited: () => ref.read(easterEggProvider.notifier).markHorizonVisited(),
             ),
-            _externalLink(
+            _authorLink(
               context,
               ref,
               'about-author-bilibili',
+              l10n.hubAboutBilibili,
               AppInfo.authorBilibiliName,
               AppInfo.authorBilibiliUrl,
-              title: l10n.hubAboutBilibili,
             ),
             _externalLink(
               context,
@@ -147,6 +154,10 @@ class AboutPage extends ConsumerWidget {
     );
   }
 
+  /// A credited link. Upstream passes the label as `title` and the handle as a
+  /// positional argument; this fork's rows instead pass the label positionally
+  /// and name a [SettingsSpot] for the search index. Both are accepted so the
+  /// two call styles in this file mean the same thing.
   Widget _externalLink(
     BuildContext context,
     WidgetRef ref,
@@ -167,6 +178,34 @@ class AboutPage extends ConsumerWidget {
     ),
   );
 
+  /// A credited link. Upstream's rows name the label explicitly as `title`;
+  /// this fork's rows pass the handle positionally and let the tile derive its
+  /// label. `title` is therefore optional.
+  Widget _authorLink(
+    BuildContext context,
+    WidgetRef ref,
+    String key,
+    String title,
+    String handle,
+    String url, {
+    VoidCallback? onVisited,
+  }) => Semantics(
+    link: true,
+    child: SettingsTile(
+      key: ValueKey(key),
+      title: title,
+      subtitle: handle,
+      trailing: Icon(AppIcons.openExternal, size: 18, color: DshColors.of(context).textTertiary),
+      onTap: () {
+        onVisited?.call();
+        unawaited(_openAuthorLink(context, ref, Uri.parse(url)));
+      },
+    ),
+  );
+
+  Future<void> _openAuthorLink(BuildContext context, WidgetRef ref, Uri url) =>
+      _openExternalLink(context, ref, url);
+
   Future<void> _openExternalLink(BuildContext context, WidgetRef ref, Uri url) async {
     final l10n = context.l10n;
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -186,5 +225,111 @@ class AboutPage extends ConsumerWidget {
         SnackBar(content: Text(copied ? l10n.shellBrowserUrlCopied : l10n.stateBrowserOpenFailed)),
       );
     }
+  }
+}
+
+/// The author's name row: completely quiet until tapped 4+ times in a row,
+/// escalating in haptic crispness up to the 10th knock. Once unlocked, wears
+/// a subtle keepsake pill that opens the Deep-Sea Keepsake Cabinet directly.
+class _AuthorKnockTile extends ConsumerStatefulWidget {
+  const _AuthorKnockTile();
+
+  @override
+  ConsumerState<_AuthorKnockTile> createState() => _AuthorKnockTileState();
+}
+
+class _AuthorKnockTileState extends ConsumerState<_AuthorKnockTile> {
+  int _knocks = 0;
+  Timer? _resetTimer;
+
+  @override
+  void dispose() {
+    _resetTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _onTap() async {
+    final egg = ref.read(easterEggProvider);
+    // Already unlocked: a single tap opens the keepsake cabinet right away.
+    if (egg.isUnlocked && _knocks == 0) {
+      Feel.tap();
+      await showEasterEggCabinetSheet(context, ref);
+      return;
+    }
+
+    _resetTimer?.cancel();
+    final next = _knocks + 1;
+    if (next >= easterEggRequiredKnocks) {
+      setState(() => _knocks = 0);
+      Feel.moment(Haptic.launch, Cue.done);
+      final notifier = ref.read(easterEggProvider.notifier);
+      await notifier.ready;
+      final signals = await notifier.readAmbientSignals();
+      notifier.unlockFromKnocks(
+        hasCompanion: signals.hasCompanion,
+        hasRemoteHost: signals.hasRemoteHost,
+      );
+      if (mounted) {
+        await showEasterEggTicketDialog(context, ref);
+      }
+      return;
+    }
+
+    if (next <= 3) {
+      Feel.tick();
+    } else if (next <= 6) {
+      Feel.tap();
+    } else {
+      Feel.press();
+    }
+    setState(() => _knocks = next);
+    _resetTimer = Timer(easterEggKnockWindow, () {
+      if (mounted) setState(() => _knocks = 0);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = context.l10n;
+    final theme = Theme.of(context);
+    final colors = DshColors.of(context);
+    final egg = ref.watch(easterEggProvider);
+    final total = EasterEggBadgeId.values.length;
+
+    Widget? statusValue;
+    if (_knocks >= 4) {
+      final remaining = easterEggRequiredKnocks - _knocks;
+      statusValue = Text(
+        l10n.easterEggKnockHint(remaining),
+        key: ValueKey('author-knock-$_knocks'),
+        style: AppType.tabular(
+          (theme.textTheme.labelMedium ?? const TextStyle(fontSize: 12)).copyWith(
+            color: _knocks >= 7 ? theme.colorScheme.primary : colors.textTertiary,
+            fontWeight: _knocks >= 7 ? FontWeight.w600 : FontWeight.w400,
+          ),
+        ),
+      );
+    } else if (egg.isUnlocked) {
+      statusValue = Text(
+        l10n.easterEggKeepsakePill(egg.unlockedCount, total),
+        key: const ValueKey('author-keepsake-pill'),
+        style: AppType.tabular(
+          (theme.textTheme.bodyMedium ?? const TextStyle(fontSize: 14)).copyWith(
+            color: colors.textTertiary,
+          ),
+        ),
+      );
+    }
+
+    return SettingsTile(
+      key: const ValueKey('about-author-name'),
+      title: AppInfo.author,
+      chevron: egg.isUnlocked && _knocks == 0,
+      value: AnimatedSwitcher(
+        duration: AppMotion.of(context, AppMotion.quick),
+        child: statusValue ?? const SizedBox.shrink(),
+      ),
+      onTap: () => unawaited(_onTap()),
+    );
   }
 }

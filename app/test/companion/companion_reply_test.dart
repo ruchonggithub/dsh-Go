@@ -3,13 +3,100 @@ import 'package:flutter_test/flutter_test.dart';
 
 void main() {
   group('parseCompanionReply', () {
+    test('holds a split surrogate pair and repairs an unfinished final reply', () {
+      final reader = CompanionReplyStream();
+      const raw = '甲\uD83D';
+      final held = reader.read(raw, streaming: true);
+      expect(held.words, '甲');
+      expect(held.wordRangesFrom(1, 2), isEmpty);
+      expect(reader.read(raw, streaming: false).words, '甲\uFFFD');
+      expect(reader.read(raw, streaming: true).words, '甲');
+      final joined = reader.read('$raw\uDE42', streaming: true);
+      expect(joined.words, '甲🙂');
+      expect(joined.wordRangesFrom(1, 3), [(start: 1, end: 3)]);
+      expect(held.wordRangesFrom(1, 2), isEmpty);
+      expect(reader.read('乙\uDE42', streaming: false).words, '乙\uFFFD');
+    });
+
+    test('display repairs survive later appends without changing source ranges', () {
+      for (final (raw, shown) in [
+        ('A\uD83Dx', 'A\uFFFDx'),
+        ('A\uDE42x', 'A\uFFFDx'),
+        ('A\uD83D\uD83Dx', 'A\uFFFD\uFFFDx'),
+        ('A🙂e\u0301\u200B', 'A🙂e\u0301\u200B'),
+      ]) {
+        final reader = CompanionReplyStream();
+        final first = reader.read(raw, streaming: true);
+        expect(first.words, shown);
+        expect(parseCompanionReply(raw).words, shown);
+        expect(reader.read('$raw!', streaming: true).words, '$shown!');
+        for (var i = 0; i < raw.length; i++) {
+          expect(first.wordRangesFrom(i, i + 1), [(start: i, end: i + 1)]);
+        }
+        expect(first.wordRangesFrom(raw.length, raw.length + 1), isEmpty);
+      }
+    });
+
+    test('held surrogates keep their ranges across hidden marks and spaces', () {
+      final reader = CompanionReplyStream();
+      const raw = '甲\uD83D[动作:点头]';
+      final held = reader.read(raw, streaming: true);
+      expect(held.words, '甲');
+      expect(held.marks, const [CompanionMark(CompanionMarkKind.action, 'nod')]);
+      final joined = reader.read('$raw\uDE42', streaming: true);
+      expect(joined.words, '甲🙂');
+      expect(joined.wordRangesFrom(1, 2), [(start: 1, end: 2)]);
+      expect(joined.wordRangesFrom(2, raw.length), isEmpty);
+      expect(joined.wordRangesFrom(raw.length, raw.length + 1), [(start: 2, end: 3)]);
+      expect(parseCompanionReply('甲\uD83D [表情:', streaming: true).words, '甲\uFFFD');
+    });
+
     test('takes marks out of the words, in order', () {
-      final reply = parseCompanionReply('[表情:开心]今天不错。[动作:点头]你呢？');
+      const raw = '[表情:开心]今天不错。[动作:点头]你呢？';
+      final reply = parseCompanionReply(raw);
       expect(reply.words, '今天不错。你呢？');
       expect(reply.marks, const [
         CompanionMark(CompanionMarkKind.emotion, 'happy'),
         CompanionMark(CompanionMarkKind.action, 'nod'),
       ]);
+      final boundary = raw.indexOf('[动作');
+      expect(reply.wordRangesFrom(0, boundary), [(start: 0, end: 5)]);
+      expect(reply.wordRangesFrom(boundary, raw.length), [(start: 5, end: 8)]);
+      expect(reply.wordRangesFrom(0, raw.indexOf('今天')), isEmpty);
+
+      // The complete bubble parser, not an independent parse of each source,
+      // decides whether a mark crossing a source boundary contributes words.
+      const first = '[表情:';
+      const second = '开心]  嗯🙂\t ';
+      const third = '[动作:点头]\n好了。';
+      const combined = '$first\n$second\n$third';
+      final joined = parseCompanionReply(combined);
+      expect(joined.words, '嗯🙂 \n\n好了。');
+      expect(joined.marks, reply.marks);
+      expect(joined.wordRangesFrom(0, first.length), isEmpty);
+      final secondStart = first.length + 1;
+      expect(joined.wordRangesFrom(secondStart, secondStart + second.length), [(start: 0, end: '嗯🙂'.length)]);
+      final thirdStart = secondStart + second.length + 1;
+      expect(joined.wordRangesFrom(thirdStart, combined.length), [
+        (start: joined.words.indexOf('好了。'), end: joined.words.length),
+      ]);
+    });
+
+    test('a trimmed hard break survives stream parsing and held stage marks', () {
+      for (final ending in ['\n', '\r\n', '\v', '\f', '\u2028', '\u2029', ' ', '\t', '\r', '\u0085']) {
+        final hard = ['\n', '\r\n', '\v', '\f', '\u2028', '\u2029'].contains(ending);
+        final reader = CompanionReplyStream();
+        for (final tail in ['', ending, '$ending[动作:点头]', '$ending[动作:点头][表情:']) {
+          final raw = '夜航$tail';
+          final full = parseCompanionReply(raw, streaming: true);
+          final read = reader.read(raw, streaming: true);
+          expect(read.words, full.words);
+          expect(read.endsHardLine, hard && tail.isNotEmpty, reason: raw);
+          expect(read.endsHardLine, full.endsHardLine);
+          expect(read.wordRangesFrom(0, 2), [(start: 0, end: 2)]);
+        }
+        expect(reader.read('夜航$ending靠岸', streaming: true).endsHardLine, isFalse);
+      }
     });
 
     test('takes the variants models actually write', () {
@@ -20,9 +107,15 @@ void main() {
     });
 
     test('an unknown name still disappears from the words', () {
-      final reply = parseCompanionReply('[表情:翻白眼]算了。');
+      const raw = '[表情:翻白眼]算了。';
+      final reply = parseCompanionReply(raw);
       expect(reply.words, '算了。');
       expect(reply.marks, isEmpty);
+      expect(reply.wordRangesFrom(0, raw.indexOf('算了')), isEmpty);
+      expect(reply.wordRangesFrom(raw.indexOf('算了'), raw.length), [(start: 0, end: 3)]);
+      const blank = '[表情:开心]\n \t ';
+      expect(parseCompanionReply(blank).wordRangesFrom(0, blank.length), isEmpty);
+      expect(parseCompanionReply('').wordRangesFrom(0, 0), isEmpty);
     });
 
     test('leaves brackets that are not marks alone', () {
@@ -32,11 +125,77 @@ void main() {
 
     test('holds back a mark still arriving, only while streaming', () {
       for (final partial in ['你好[', '你好[表', '你好[表情', '你好[表情:', '你好[表情:开', '你好【动作：点', '你好[emot']) {
-        expect(parseCompanionReply(partial, streaming: true).words, '你好', reason: partial);
+        final reply = parseCompanionReply(partial, streaming: true);
+        expect(reply.words, '你好', reason: partial);
+        expect(reply.wordRangesFrom(0, 2), [(start: 0, end: 2)], reason: partial);
+        expect(reply.wordRangesFrom(2, partial.length), isEmpty, reason: partial);
       }
       expect(parseCompanionReply('你好[表情:开', streaming: false).words, '你好[表情:开');
       // Not the start of a mark: shown straight away.
       expect(parseCompanionReply('看 [这', streaming: true).words, '看 [这');
+    });
+
+    test('streamed words, moves and source ranges agree at every saved frame', () {
+      final actions = {'拍拍': 'TapBody'};
+      final stream = CompanionReplyStream(actions: actions);
+      final snapshots = <({String raw, bool streaming, CompanionReply reply})>[];
+      var raw = '';
+      void capture(bool streaming) {
+        snapshots.add((raw: raw, streaming: streaming, reply: stream.read(raw, streaming: streaming)));
+      }
+
+      for (final piece in [
+        '甲',
+        ' [动作:点头]',
+        '乙',
+        '[表',
+        '[动作:拍拍]',
+        '情:',
+        '未',
+        '】',
+        '【EmOtIoN',
+        ' ' * 80,
+        '：',
+        'Happy',
+        '\t' * 80,
+        ']',
+        '  ',
+        '丙\t',
+        '丁\n',
+        '[动作:',
+        '\n',
+        '拍拍】',
+        String.fromCharCode(0xd83d),
+        String.fromCharCode(0xde42),
+        '【动',
+      ]) {
+        raw += piece;
+        capture(true);
+      }
+      capture(false);
+      capture(true);
+
+      // Frame acknowledgements can outlive the notification that created them.
+      for (final snapshot in snapshots) {
+        final expected = parseCompanionReply(snapshot.raw, streaming: snapshot.streaming, actions: actions);
+        expect(snapshot.reply.words, expected.words);
+        expect(snapshot.reply.marks, expected.marks);
+        for (var i = 0; i < snapshot.raw.length; i++) {
+          expect(snapshot.reply.wordRangesFrom(i, i + 1), expected.wordRangesFrom(i, i + 1));
+        }
+      }
+    });
+
+    test('a final text that rewrites the streamed start is read afresh', () {
+      final stream = CompanionReplyStream();
+      expect(stream.read('先乙', streaming: true).words, '先乙');
+      final sealed = stream.read('[动作:点头]乙', streaming: false);
+      final expected = parseCompanionReply('[动作:点头]乙');
+      expect(sealed.words, expected.words);
+      expect(sealed.marks, expected.marks);
+      for (var i = 0; i < 8; i++) {
+        expect(sealed.wordRangesFrom(i, i + 1), expected.wordRangesFrom(i, i + 1));
+      }
     });
 
     test('the same text gives the same marks on every streaming update', () {

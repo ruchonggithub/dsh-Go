@@ -19,6 +19,70 @@ val hasWholeReleaseKey = listOf("storeFile", "keyAlias").all { !keyProps.getProp
     listOf("storePassword", "keyPassword").all { !keyProps.getProperty(it).isNullOrEmpty() } &&
     file(keyProps.getProperty("storeFile")).exists()
 
+// Side-by-side builds:
+// - `--side` (DSH_SIDE_BUILD=1): local dev/test build (.test, "DSH Go 测试").
+// - `--run`  (DSH_RUN_BUILD=1): public preview track (.run, "DSH Run", own icon tint & update feed).
+// Both install next to the released app with the same signing key.
+val sideBuild = providers.environmentVariable("DSH_SIDE_BUILD").orNull == "1"
+val runBuild = providers.environmentVariable("DSH_RUN_BUILD").orNull == "1"
+check(!(sideBuild && runBuild)) { "DSH_SIDE_BUILD and DSH_RUN_BUILD cannot both be 1" }
+val variantSuffix = when {
+    runBuild -> ".run"
+    sideBuild -> ".test"
+    else -> ""
+}
+// Static shortcuts name their target package literally; side/run
+// resources get a copy naming their own, and run builds also get a distinct
+// warm amber adaptive-icon background (registered further down).
+abstract class VariantResources : DefaultTask() {
+    @get:InputFile abstract val sourceShortcuts: RegularFileProperty
+    @get:Input abstract val suffix: Property<String>
+    @get:Input abstract val generateRunIconBackground: Property<Boolean>
+    @get:OutputDirectory abstract val outputDir: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val main = "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app\""
+        val text = sourceShortcuts.get().asFile.readText()
+        check(main in text) { "shortcuts.xml no longer names the package as $main" }
+        val root = outputDir.get().asFile
+        val xmlDir = root.resolve("xml")
+        xmlDir.mkdirs()
+        xmlDir.resolve("shortcuts.xml").writeText(
+            text.replace(main, "android:targetPackage=\"io.github.ccch1mneyyy.dsh_app${suffix.get()}\""))
+        if (generateRunIconBackground.get()) {
+            val drawableDir = root.resolve("drawable")
+            drawableDir.mkdirs()
+            drawableDir.resolve("ic_launcher_background.xml").writeText(
+                """
+                <?xml version="1.0" encoding="utf-8"?>
+                <!-- DSH Run adaptive launcher background: warm amber-coral gradient to distinguish from DSH Go's blue. -->
+                <vector xmlns:android="http://schemas.android.com/apk/res/android"
+                    xmlns:aapt="http://schemas.android.com/aapt"
+                    android:width="108dp"
+                    android:height="108dp"
+                    android:viewportWidth="108"
+                    android:viewportHeight="108">
+                    <path android:pathData="M0,0h108v108h-108z">
+                        <aapt:attr name="android:fillColor">
+                            <gradient
+                                android:type="linear"
+                                android:startX="7.57"
+                                android:startY="-5.87"
+                                android:endX="100.43"
+                                android:endY="113.87">
+                                <item android:offset="0" android:color="#FFF5A26B" />
+                                <item android:offset="1" android:color="#FFD94E28" />
+                            </gradient>
+                        </aapt:attr>
+                    </path>
+                </vector>
+                """.trimIndent() + "\n"
+            )
+        }
+    }
+}
+
 // Per-ABI runtime bundles produced by runtime/build-runtime.sh.
 val runtimeOut = rootProject.file("../../runtime/out")
 // libtawcroot.so for the opt-in tawcroot launch method (runtime/tawcroot/build.py; missing = unavailable).
@@ -48,8 +112,18 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    buildFeatures {
+        buildConfig = true
+    }
+
     defaultConfig {
         applicationId = "io.github.ccch1mneyyy.dsh_app"
+        if (variantSuffix.isNotEmpty()) applicationIdSuffix = variantSuffix
+        manifestPlaceholders["appLabel"] = when {
+            runBuild -> "DSH Run"
+            sideBuild -> "DSH Go 测试"
+            else -> "DSH Go"
+        }
         // java.nio.file (symlinks while unpacking the rootfs) needs API 26.
         minSdk = 26
         // Target 28 like Termux, so the API 29+ exec restriction on app-private
@@ -93,9 +167,20 @@ android {
             // sherpa_onnx_android_* 1.13.4 and ORT Android 1.27.0 each ship an ORT 1.27.0
             // (sherpa's own build): either serves both, with the same exports.
             pickFirsts += "**/libonnxruntime.so"
+            // Dart uses the Sherpa C API; the C++ wrapper has no app consumer.
+            excludes += "lib/*/libsherpa-onnx-cxx-api.so"
             // Keep the Termux binaries byte-identical to runtime/out (their hashes are in the manifest).
             keepDebugSymbols += listOf("**/libproot.so", "**/libproot-loader.so", "**/libtalloc.so", "**/libandroid-shmem.so", "**/libtawcroot.so")
         }
+        // BouncyCastle's Picnic signature tables (1.2 MB compressed): nothing here registers the PQC provider.
+        resources.excludes += listOf(
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL1.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL3.bin.properties",
+            "org/bouncycastle/pqc/crypto/picnic/lowmcL5.bin.properties",
+            "DebugProbesKt.bin",
+            "META-INF/*.version",
+            "kotlin-tooling-metadata.json",
+        )
     }
 
     lint {
@@ -177,4 +262,26 @@ dependencies {
     // pulls in (bcprov-jdk15to18:1.81); adding jdk18on next to it duplicates every class.
     implementation("org.bouncycastle:bcpkix-jdk15to18:1.81")
     implementation("androidx.webkit:webkit:1.15.0") // Apache-2.0: web islands' force dark (webview_flutter's own version)
+    // Apache-2.0: the app's clips (launch/LaunchClipPlugin.kt). Its one-item repeat buffers the
+    // next round before the seam, so a video wallpaper loops without a pause; MediaPlayer's didn't.
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+}
+
+if (variantSuffix.isNotEmpty()) {
+    val variantResources = tasks.register<VariantResources>("variantResources") {
+        sourceShortcuts.set(file("src/main/res/xml/shortcuts.xml"))
+        suffix.set(variantSuffix)
+        generateRunIconBackground.set(runBuild)
+        outputDir.set(layout.buildDirectory.dir(if (runBuild) "generated/run-res" else "generated/side-res"))
+    }
+    // Generated resources sit above main's for every side/run variant.
+    androidComponents.onVariants(androidComponents.selector().all()) { variant ->
+        variant.sources.res?.addGeneratedSourceDirectory(variantResources, VariantResources::outputDir)
+    }
+}
+
+// Test classes share no files or ports, and each fork is its own JVM. Half the cores:
+// a fork per core starved the timing-sensitive concurrency tests on a 4-core runner.
+tasks.withType<Test>().configureEach {
+    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
 }

@@ -27,10 +27,11 @@ const pendingMathLanguage = 'dsh-math-pending';
 /// source, so the half-written formula never flashes as an error or as
 /// Markdown-mangled prose.
 String normalizeMath(String source, {bool streaming = false}) {
-  if (!source.contains(r'$') && !(streaming && source.contains(r'\['))) {
-    return source;
-  }
-  return _MathScanner(source, streaming).run();
+  final dollar = source.lastIndexOf(r'$');
+  final bracket = streaming ? source.lastIndexOf(r'\[') : -1;
+  // One `$` pairs with nothing; a streaming `\[` may still need its pending fence.
+  if (bracket < 0 && (dollar < 0 || source.indexOf(r'$') == dollar)) return source;
+  return _MathScanner(source, streaming).run(bracket > dollar ? bracket : dollar);
 }
 
 /// Whether the `$` at [open] starts inline maths, and where its closing `$`
@@ -66,12 +67,15 @@ int inlineDollarCloser(String text, int open) {
   return k;
 }
 
+final _whitespace = RegExp(r'\s');
+final _mathChars = RegExp(r'[\\^_{}=+<>]');
+
 /// `5 and 10` between two dollars (`$5 and 10$`): an amount followed by words
 /// and nothing a formula would contain.
 bool _readsAsPrices(String body) {
   if (body.isEmpty || !_isDigit(body.codeUnitAt(0))) return false;
-  if (!body.contains(RegExp(r'\s'))) return false;
-  return !body.contains(RegExp(r'[\\^_{}=+<>]'));
+  if (!body.contains(_whitespace)) return false;
+  return !body.contains(_mathChars);
 }
 
 class _MathScanner {
@@ -83,13 +87,15 @@ class _MathScanner {
 
   int get _n => text.length;
 
-  String run() {
+  String run(int lastOpener) {
     var i = 0;
+    // Keep unchanged spans in the source until a delimiter really changes.
+    var copiedTo = 0;
     var lineStart = 0;
     var atLineStart = true;
     _Fence? fence;
     var paragraphEnd = -1;
-    while (i < _n) {
+    while (i <= lastOpener) {
       if (atLineStart) {
         atLineStart = false;
         lineStart = i;
@@ -98,7 +104,6 @@ class _MathScanner {
         final open = fence;
         if (open != null) {
           if (open.closedBy(line)) fence = null;
-          _copyLine(i, lineEnd);
           i = lineEnd < _n ? lineEnd + 1 : _n;
           atLineStart = true;
           continue;
@@ -106,7 +111,6 @@ class _MathScanner {
         final opens = _Fence.open(line);
         if (opens != null) {
           fence = opens;
-          _copyLine(i, lineEnd);
           i = lineEnd < _n ? lineEnd + 1 : _n;
           atLineStart = true;
           continue;
@@ -114,7 +118,6 @@ class _MathScanner {
       }
       final c = text.codeUnitAt(i);
       if (c == _newline) {
-        _out.writeCharCode(c);
         i += 1;
         atLineStart = true;
         continue;
@@ -122,17 +125,16 @@ class _MathScanner {
       if (c == _backtick) {
         if (i > paragraphEnd) paragraphEnd = _paragraphEnd(i);
         final end = _codeSpanEnd(i, paragraphEnd);
-        _out.write(text.substring(i, end));
         i = end;
         continue;
       }
       if (c == _backslash && i + 1 < _n) {
         final next = text.codeUnitAt(i + 1);
         if (next == _openBracket && streaming && !text.contains(r'\]', i + 2)) {
+          _out.write(text.substring(copiedTo, i));
           _pending(i, 2, lineStart);
           return _out.toString();
         }
-        _out.write(text.substring(i, i + 2));
         i += 2;
         if (next == _newline) atLineStart = true;
         continue;
@@ -142,44 +144,44 @@ class _MathScanner {
           final end = _displayCloser(i + 2);
           if (end != -1) {
             _out
+              ..write(text.substring(copiedTo, i))
               ..write(r'\[')
               ..write(text.substring(i + 2, end))
               ..write(r'\]');
             i = end + 2;
+            copiedTo = i;
             continue;
           }
           if (streaming && _hasDisplayBody(i + 2)) {
+            _out.write(text.substring(copiedTo, i));
             _pending(i, 2, lineStart);
             return _out.toString();
           }
-          _out.write(r'$$');
           i += 2;
           continue;
         }
         final end = inlineDollarCloser(text, i);
         if (end != -1) {
           _out
+            ..write(text.substring(copiedTo, i))
             ..write(r'\(')
             ..write(text.substring(i + 1, end))
             ..write(r'\)');
           i = end + 1;
+          copiedTo = i;
           continue;
         }
       }
-      _out.writeCharCode(c);
       i += 1;
     }
+    if (copiedTo == 0) return text;
+    _out.write(text.substring(copiedTo));
     return _out.toString();
   }
 
   int _lineEnd(int from) {
     final end = text.indexOf('\n', from);
     return end == -1 ? _n : end;
-  }
-
-  void _copyLine(int from, int lineEnd) {
-    _out.write(text.substring(from, lineEnd));
-    if (lineEnd < _n) _out.write('\n');
   }
 
   /// The closing `$$` of a display formula whose body starts at [from], or
@@ -258,10 +260,12 @@ class _MathScanner {
     }
   }
 
+  static final _lineBackticks = RegExp(r'^[ \t>]*(`+)', multiLine: true);
+
   /// A fence longer than any backtick run at the start of a line in [body].
   static int _fenceLength(String body) {
     var longest = 0;
-    for (final match in RegExp(r'^[ \t>]*(`+)', multiLine: true).allMatches(body)) {
+    for (final match in _lineBackticks.allMatches(body)) {
       if (match.group(1)!.length > longest) longest = match.group(1)!.length;
     }
     return longest < 3 ? 3 : longest + 1;
@@ -276,6 +280,7 @@ class _Fence {
   final int length;
 
   static final _opener = RegExp(r'^[ \t]*(?:>[ \t]?)*[ \t]*(`{3,}|~{3,})');
+  static final _closer = RegExp(r'^[ \t]*(?:>[ \t]?)*[ \t]*(`+|~+)[ \t]*$');
 
   /// The fence [line] opens, if it opens one.
   static _Fence? open(String line) {
@@ -290,7 +295,7 @@ class _Fence {
   }
 
   bool closedBy(String line) {
-    final match = RegExp(r'^[ \t]*(?:>[ \t]?)*[ \t]*(`+|~+)[ \t]*$').firstMatch(line);
+    final match = _closer.firstMatch(line);
     if (match == null) return false;
     final run = match.group(1)!;
     return run.codeUnitAt(0) == char && run.length >= length;

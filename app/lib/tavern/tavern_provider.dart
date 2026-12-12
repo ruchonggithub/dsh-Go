@@ -10,15 +10,38 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 
 import '../state/settings_state.dart';
+import '../usage/usage_stats.dart';
 import 'deferred_tavern.dart';
 import 'tavern_channels.dart';
 import 'tavern_script_host.dart';
 import 'tavern_settings.dart';
 
+/// Invalidated after a global regex library edit. Cached floors follow it
+/// without reading the editor's list of scripts and large replacement texts.
+final tavernDisplayRulesProvider = Provider<Object>((ref) => Object());
+
 final tavernProvider = Provider<Tavern>((ref) {
   final tavern = DeferredTavern(() async {
     final support = await getApplicationSupportDirectory();
-    return openTavern('${support.path}/tavern');
+    return TavernEngine.open(
+      support,
+      modelClient: TavernModelClient(
+        onUsageSettled: (report, {required partial}) {
+          if (!ref.mounted) return;
+          final fields = report?.fields;
+          Object? read(String key) => switch (fields?[key]) {
+            {'state': 'invalid'} => -1,
+            {'state': 'reported', 'value': final int value} => value,
+            _ => null,
+          };
+          ref.read(usageStatsProvider.notifier).tokenUsage(UsageTokenSource.tavern, {
+            // Chat Completions prompt_tokens already includes cache hits.
+            'inputTokens': read('prompt_tokens'),
+            'outputTokens': read('completion_tokens'),
+          }, partial: partial);
+        },
+      ),
+    );
   }());
   ref.onDispose(tavern.close);
   final keys = ref.read(tavernChannelKeysProvider);
@@ -73,7 +96,7 @@ TavernModelConfig tavernModelConfig(
 /// to a canvas page's script context goes to that page.
 final tavernScriptPagesProvider = Provider<TavernScriptPages>((ref) {
   ref.watch(tavernProvider);
-  return TavernScriptPages();
+  return TavernScriptPages(offline: () => ref.read(tavernSettingsProvider).islandOffline);
 });
 
 /// Every character, as the library lists them.

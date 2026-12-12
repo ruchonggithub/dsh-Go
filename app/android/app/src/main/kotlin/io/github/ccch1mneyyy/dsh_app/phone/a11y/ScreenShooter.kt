@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // See THIRD_PARTY_NOTICES.md.
 // Local changes: blocking with a timeout; API 30–33 full-display capture with the overlay
-// hidden; element numbers drawn on the image; near-black frames treated as secure; JPEG, long
+// hidden; element numbers drawn on the image; near-black frames omitted; JPEG, long
 // side ≤ 1300 px.
 
 package io.github.ccch1mneyyy.dsh_app.phone.a11y
@@ -39,6 +39,8 @@ internal class Shot(
     val capturedWindowId: Int? = null,
     /** This capture's successful UI hide receipt; not a compositor/frame acknowledgement. */
     val hiddenOverlayWindowIds: Set<Int> = emptySet(),
+    /** Optional local 64 by 36 luminance sample; never part of a phone tool result. */
+    val luminanceGrid: ByteArray? = null,
 ) {
     /** Geometry and raw dimensions travel together even when no JPEG was requested. */
     fun visualText(): LocalOcrVisual.Output? {
@@ -79,7 +81,9 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
      */
     fun shoot(window: UiWindow?, screen: Box, marks: List<ScreenElement>, secrets: List<Box>, timeoutMs: Long, image: Boolean = true,
         readLocalText: Boolean = false, localTextPrivacyAllowed: Boolean = false,
-        localTextCancelled: () -> Boolean = { false }): Shot {
+        localTextCancelled: () -> Boolean = { false }, frameWanted: ((ByteArray) -> Boolean)? = null,
+        maxImageSide: Int = 1300, readableTree: Boolean = false): Shot {
+        require(maxImageSide in 1..1300)
         val deadline = SystemClock.uptimeMillis() + timeoutMs
         // l10n:keep agent screenshot result
         if (Build.VERSION.SDK_INT < 30) return Shot(null, null, null, false, "本机系统低于 Android 11，不支持无障碍截图")
@@ -99,7 +103,12 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
         val bitmap = raw.bitmap ?: return Shot(null, null, null, false, raw.error ?: "截图失败")
         try {
             // l10n:keep agent screenshot result
-            if (looksBlack(bitmap)) return Shot(null, null, null, true, "截图全黑，可能是禁止截图的页面")
+            if (looksBlack(bitmap)) return Shot(null, null, null, false, "截图全黑，无法判断原因；可继续使用文字")
+            val grid = frameWanted?.let { CompanionScreenChange.grid(bitmap) }
+            if (grid != null && !frameWanted!!(grid)) return Shot(null, null, null, false, null,
+                raw.takenAtMillis, rawWidth = bitmap.width, rawHeight = bitmap.height,
+                capturedWindowId = if (useWindow) window.id else null,
+                hiddenOverlayWindowIds = hiddenOverlayWindowIds, luminanceGrid = grid)
             val cancelled = { Thread.currentThread().isInterrupted || localTextCancelled() ||
                 synchronized(captureLock) { closed } }
             val localText = LocalOcrBoundary.read(readLocalText, localTextPrivacyAllowed,
@@ -111,18 +120,25 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
             val frame = VisualFrame.capture(bitmap.width, bitmap.height) { y, row ->
                 bitmap.getPixels(row, 0, bitmap.width, 0, y, bitmap.width, 1)
             }
-            val factor = minOf(1f, 1300f / max(bitmap.width, bitmap.height))
+            val factor = minOf(1f, maxImageSide.toFloat() / max(bitmap.width, bitmap.height))
             val w = (bitmap.width * factor).roundToInt().coerceAtLeast(1)
             val h = (bitmap.height * factor).roundToInt().coerceAtLeast(1)
             val sx = w.toFloat() / origin.width.coerceAtLeast(1)
             val sy = h.toFloat() / origin.height.coerceAtLeast(1)
             val geometry = ImageGeometry(origin.left, origin.top, sx, sy, w, h)
-            val observation = ImageObservation(geometry, raw.capturedUptimeMs, frame)
+            val redactions = LocalOcrVisual.redactions(localText, bitmap.width, bitmap.height, w, h)
             val viewport = io.github.ccch1mneyyy.dsh_app.phone.VisualBounds(origin.left, origin.top, origin.right, origin.bottom)
+            if (redactions.omitImage) return Shot(null, null, geometry, false,
+                "未能确定秘密字段的值区域，已省略整张截图", takenAt, localText = localText, // l10n:keep agent screenshot result
+                rawWidth = bitmap.width, rawHeight = bitmap.height, viewport = viewport,
+                capturedWindowId = if (useWindow) window.id else null,
+                hiddenOverlayWindowIds = hiddenOverlayWindowIds, luminanceGrid = grid)
+            val observation = ImageObservation(geometry, raw.capturedUptimeMs, frame,
+                secretBounds = redactions.secretBounds, readableTree = readableTree)
             if (!image) return Shot(null, null, geometry, false, null, takenAt, observation,
                 localText, bitmap.width, bitmap.height, viewport,
                 capturedWindowId = if (useWindow) window.id else null,
-                hiddenOverlayWindowIds = hiddenOverlayWindowIds)
+                hiddenOverlayWindowIds = hiddenOverlayWindowIds, luminanceGrid = grid)
             var scaled = if (factor < 1f) Bitmap.createScaledBitmap(bitmap, w, h, true) else bitmap
             if (scaled === bitmap || !scaled.isMutable) {
                 val mutable = scaled.copy(Bitmap.Config.ARGB_8888, true)
@@ -130,13 +146,13 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
                 scaled = mutable
             }
             try {
-                draw(scaled, marks, secrets, origin, sx, sy)
+                draw(scaled, marks, secrets, origin, sx, sy, redactions.redactedBounds)
                 val out = ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, 80, out)
                 return Shot(out.toByteArray(), "image/jpeg", geometry, false, null, takenAt,
                     observation, localText, bitmap.width, bitmap.height, viewport,
                     capturedWindowId = if (useWindow) window.id else null,
-                    hiddenOverlayWindowIds = hiddenOverlayWindowIds)
+                    hiddenOverlayWindowIds = hiddenOverlayWindowIds, luminanceGrid = grid)
             } finally { scaled.recycle() }
         } finally { bitmap.recycle() }
     }
@@ -237,7 +253,8 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
         return dark >= n * n * 97 / 100
     }
 
-    private fun draw(bitmap: Bitmap, marks: List<ScreenElement>, secrets: List<Box>, origin: Box, sx: Float, sy: Float) {
+    private fun draw(bitmap: Bitmap, marks: List<ScreenElement>, secrets: List<Box>, origin: Box, sx: Float, sy: Float,
+                     ocrRedactions: List<Box>) {
         val canvas = Canvas(bitmap)
         val grey = Paint().apply { color = Color.rgb(128, 128, 128) }
         for (b in secrets) {
@@ -262,6 +279,9 @@ internal class ScreenShooter(private val service: AccessibilityService, private 
             canvas.drawRoundRect(box, 4f, 4f, tag)
             canvas.drawRoundRect(box, 4f, 4f, halo)
             canvas.drawText(label, left + 4f, top + 1f - metrics.ascent, text)
+        }
+        for (b in ocrRedactions) {
+            canvas.drawRect(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat(), grey)
         }
     }
 

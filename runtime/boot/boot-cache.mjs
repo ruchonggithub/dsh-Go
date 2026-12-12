@@ -13,7 +13,7 @@
 // spellings and links outside those trees fall back to node:fs.
 import fs from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
-import { resolve } from 'node:path';
+import { posix } from 'node:path';
 import { isMainThread } from 'node:worker_threads';
 
 export const ROOTS = ['/opt/dsh/', '/opt/node/', '/opt/dsh-go/'];
@@ -31,6 +31,8 @@ export function createBootCache({ roots = ROOTS, fsImpl = fs } = {}) {
   const logical = fsImpl.realpathSync.bind(fsImpl);
   // "<canonical parent>/<name>" -> its canonical path (key itself unless a link) | {link} | {code, at}
   const components = new Map();
+  // Full eligible paths that resolved to an ENOENT/ENOTDIR ancestor miss, for O(1) repeat misses.
+  const missPaths = new Map();
   const manifests = new Map(); // package.json path -> text
   const inRoots = (p) => roots.some((r) => (p + '/').startsWith(r));
   // Components inside ROOTS, and the directories above them (/opt).
@@ -39,7 +41,13 @@ export function createBootCache({ roots = ROOTS, fsImpl = fs } = {}) {
     !/(?:^|\/)\.{1,2}(?:\/|$)/u.test(p) && inRoots(p);
 
   function real(p) {
-    const parts = resolve(p).split('/');
+    const cached = components.get(p);
+    if (cached !== undefined) {
+      return typeof cached === 'string' ? cached : cached.code !== undefined ? cached : cached.link;
+    }
+    const miss = missPaths.get(p);
+    if (miss !== undefined) return miss;
+    const parts = posix.resolve(p).split('/');
     const last = parts.length - 1;
     let cur = '';
     for (let i = 1; i <= last; i++) {
@@ -52,7 +60,10 @@ export function createBootCache({ roots = ROOTS, fsImpl = fs } = {}) {
         } catch (error) {
           if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') return PASS;
           hit = { code: error.code, at: key };
-          if (cacheable(cur)) components.set(key, hit);
+          if (cacheable(cur)) {
+            components.set(key, hit);
+            if (key !== p) missPaths.set(p, hit);
+          }
           return hit;
         }
         if (st.isSymbolicLink()) {
@@ -68,7 +79,10 @@ export function createBootCache({ roots = ROOTS, fsImpl = fs } = {}) {
         if (cacheable(key)) components.set(key, hit);
       }
       if (typeof hit === 'object') {
-        if (hit.code !== undefined) return hit;
+        if (hit.code !== undefined) {
+          if (key !== p) missPaths.set(p, hit);
+          return hit;
+        }
         cur = hit.link;
         continue;
       }
@@ -94,6 +108,7 @@ export function createBootCache({ roots = ROOTS, fsImpl = fs } = {}) {
     },
     clear() {
       components.clear();
+      missPaths.clear();
       manifests.clear();
     },
   };
@@ -162,9 +177,11 @@ export function install({ roots = ROOTS, fsImpl = fs, stdout = process.stdout, m
   }
 
   let timer;
+  let tail = '';
   function uninstall() {
     if (!active) return;
     active = false;
+    tail = '';
     cache.clear();
     clearTimeout(timer);
     if (fsImpl.realpathSync === realpathSync) fsImpl.realpathSync = original.realpathSync;
@@ -177,7 +194,9 @@ export function install({ roots = ROOTS, fsImpl = fs, stdout = process.stdout, m
   function watch(chunk, ...rest) {
     const result = Reflect.apply(original.write, this, [chunk, ...rest]);
     const text = typeof chunk === 'string' ? chunk : ArrayBuffer.isView(chunk) ? Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength).toString() : String(chunk);
-    if (text.includes('?token=')) uninstall();
+    const window = tail + text;
+    if (window.includes('?token=')) uninstall();
+    else tail = window.slice(-6);
     return result;
   }
 

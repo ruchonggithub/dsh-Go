@@ -126,9 +126,9 @@ class WorkshopClient {
           (map['etag'] is! String || (map['etag'] as String).length > 512 || RegExp(r'[\r\n]').hasMatch(map['etag'] as String))) {
         workshopInvalid('workshop_cache_invalid');
       }
-      // Older writers dropped unknown preview fields but kept the new ETag.
+      // Older writers dropped unknown preview, category, or timestamp fields but kept the new ETag.
       // Retain their text for offline browsing, then require a complete 200.
-      final etag = map['previewSchema'] == 1 ? map['etag'] as String? : null;
+      final etag = map['previewSchema'] == 1 && map['metaSchema'] == 1 ? map['etag'] as String? : null;
       state.copy = _CatalogCopy(WorkshopCatalog.fromJson(map['catalog']), workshopTime(map['fetchedAt']), etag);
       state.issue = null;
     } on FileSystemException {
@@ -143,7 +143,8 @@ class WorkshopClient {
     final temporary = File('${cacheFile.path}.part');
     try {
       await cacheFile.parent.create(recursive: true);
-      await temporary.writeAsString(jsonEncode({'schema': 1, 'previewSchema': 1, 'origin': origin.toString(), 'etag': copy.etag,
+      await temporary.writeAsString(jsonEncode({'schema': 1, 'previewSchema': 1, 'metaSchema': 1,
+        'origin': origin.toString(), 'etag': copy.etag,
         'fetchedAt': copy.fetchedAt.toUtc().toIso8601String(), 'catalog': copy.catalog.toJson()}), flush: true);
       await temporary.rename(cacheFile.path);
       state.issue = null;
@@ -244,6 +245,9 @@ class WorkshopClient {
       if (metadata.kind == 'companion' && !caps.features.companion) workshopInvalid('workshop_companion_disabled');
       if (!caps.kinds.contains(metadata.kind) || !metadata.supported) workshopInvalid('workshop_unsupported_kind');
       if (!caps.licenses.contains(metadata.license) || metadata.size > caps.archiveBytes) workshopInvalid('workshop_bad_metadata');
+      if (metadata.category case final category?) {
+        if (!caps.categoriesFor(metadata.kind).contains(category)) workshopInvalid('workshop_bad_metadata');
+      }
       if (metadata.previewSource case final source?) {
         if (!(caps.preview?.sources.contains(source) ?? false)) workshopInvalid('workshop_preview_unsupported');
       }
@@ -270,7 +274,11 @@ class WorkshopClient {
   Future<WorkshopSubmissionPage> submissions({required WorkshopCredential credential, int limit = 20, String? cursor, WorkshopSubmissionStatus? status}) async {
     if (limit < 1 || limit > 100) workshopInvalid('workshop_bad_query');
     if (cursor != null) _submissionId(cursor);
-    final map = workshopMap(await _json('GET', '/api/workshop/v1/submissions', headers: await _identity(credential),
+    final headers = {
+      ...await _identity(credential),
+      'X-Workshop-Supported-Kinds': 'pet,companion,theme',
+    };
+    final map = workshopMap(await _json('GET', '/api/workshop/v1/submissions', headers: headers,
       maxBytes: 8 * 1024 * 1024, query: {
       'limit': '$limit', 'cursor': ?cursor, if (status != null) 'status': status.name,
     }));
@@ -328,7 +336,7 @@ class WorkshopClient {
   }
 
   Future<String> report({required String kind, required String id, required String version, required String reason, required WorkshopCredential credential}) async {
-    if (!const {'pet', 'companion'}.contains(kind) || !workshopId(id) || WorkshopVersion.tryParse(version) == null) workshopInvalid('workshop_bad_request');
+    if (!const {'pet', 'companion', 'theme'}.contains(kind) || !workshopId(id) || WorkshopVersion.tryParse(version) == null) workshopInvalid('workshop_bad_request');
     if (!workshopText(reason, 2000)) workshopInvalid('workshop_bad_reason');
     final result = await _json('POST', '/api/workshop/v1/reports', headers: await _identity(credential),
       body: {'kind': kind, 'id': id, 'version': version, 'reason': reason});

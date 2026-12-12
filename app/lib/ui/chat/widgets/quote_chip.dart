@@ -10,6 +10,7 @@ import '../../../state/composer_quote.dart';
 import '../../common/expand_reveal.dart';
 import '../../theme/app_icons.dart';
 import '../../theme/theme.dart';
+import '../secret_mask.dart';
 
 /// 引用片:输入框上方的一行,引号 + 单行省略的引文 + ✕。
 ///
@@ -50,7 +51,8 @@ class QuoteChip extends StatelessWidget {
     final colors = theme.colorScheme;
     final muted = DshColors.of(context).textTertiary;
     final height = heightOf(context);
-    final line = quoteLine(quote);
+    // Display only, like the bubbles: the message sent keeps the original.
+    final line = quoteLine(maskSecrets(quote, mark: '•'));
     return Semantics(
       container: true,
       explicitChildNodes: true,
@@ -114,7 +116,7 @@ class QuoteChip extends StatelessWidget {
 ///
 /// While one of the two stays, the other unfolds and folds on its own (the
 /// composer unfolds the tray as a whole).
-class ComposerTrayStack extends StatefulWidget {
+class ComposerTrayStack extends StatelessWidget {
   const ComposerTrayStack({super.key, this.quote, this.attachments});
 
   final Widget? quote;
@@ -132,67 +134,81 @@ class ComposerTrayStack extends StatefulWidget {
       quote == null && attachments == null ? null : ComposerTrayStack(quote: quote, attachments: attachments);
 
   @override
-  State<ComposerTrayStack> createState() => _ComposerTrayStackState();
-}
-
-class _ComposerTrayStackState extends State<ComposerTrayStack> {
-  // The last of each shown: it stays while it folds away.
-  late Widget? _quote = widget.quote;
-  late Widget? _attachments = widget.attachments;
-
-  @override
-  void didUpdateWidget(ComposerTrayStack oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    _quote = widget.quote ?? _quote;
-    _attachments = widget.attachments ?? _attachments;
-  }
-
-  @override
   Widget build(BuildContext context) {
-    final both = widget.quote != null && widget.attachments != null;
+    final both = quote != null && attachments != null;
     return Column(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ExpandReveal(
-          open: widget.quote != null,
+          open: quote != null,
           child: Padding(
             padding: const EdgeInsets.only(top: ComposerTrayStack.quoteTop),
-            child: Align(alignment: Alignment.centerLeft, child: _quote),
+            child: Align(alignment: Alignment.centerLeft, child: ClosingTrayChild(quote)),
           ),
         ),
         AnimatedPadding(
           duration: AppMotion.of(context, AppMotion.collapse),
           curve: AppMotion.collapseCurve,
           padding: EdgeInsets.only(top: both ? ComposerTrayStack.quoteGap : 0),
-          child: ExpandReveal(open: widget.attachments != null, child: _attachments ?? const SizedBox.shrink()),
+          child: ExpandReveal(open: attachments != null, child: ClosingTrayChild(attachments)),
         ),
       ],
     );
   }
 }
 
+/// Keeps the outgoing tray inside [ExpandReveal] until it unmounts the child.
+class ClosingTrayChild extends StatefulWidget {
+  const ClosingTrayChild(this.child, {super.key});
+
+  final Widget? child;
+
+  @override
+  State<ClosingTrayChild> createState() => _ClosingTrayChildState();
+}
+
+class _ClosingTrayChildState extends State<ClosingTrayChild> {
+  Widget _last = const SizedBox.shrink();
+
+  @override
+  Widget build(BuildContext context) => _last = widget.child ?? _last;
+}
+
 /// The quote a sent message opens with, at the top of its bubble: a thin
 /// bar and up to two quiet lines (secondary text: the only quiet colour that
 /// passes AA on the bubble).
 class BubbleQuote extends StatelessWidget {
-  const BubbleQuote(this.quote, {super.key});
+  const BubbleQuote(this.quote, {super.key, this.color});
 
   final String quote;
+
+  /// Optional ink override (for gradient or high-contrast bubbles where [ColorScheme.onSurfaceVariant] lacks contrast).
+  final Color? color;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final surfaces = DshSurfaces.of(context);
+    final ink = color;
     // One step under the message text, still on the chat text scale.
-    final style = AppType.chatBody(context, scale: 14 / 16, color: theme.colorScheme.onSurfaceVariant);
+    final style = AppType.chatBody(
+      context,
+      scale: 14 / 16,
+      color: ink == null ? theme.colorScheme.onSurfaceVariant : ink.withValues(alpha: 0.85),
+    );
     return Semantics(
       label: l10n.chatQuoteSemantics(quoteLine(quote)),
       excludeSemantics: true,
       child: DecoratedBox(
         decoration: BoxDecoration(
-          border: Border(left: BorderSide(color: surfaces.onUserBubble.withValues(alpha: 0.25), width: 2)),
+          border: Border(
+            left: BorderSide(
+              color: (ink ?? surfaces.onUserBubble).withValues(alpha: ink == null ? 0.25 : 0.45),
+              width: 2,
+            ),
+          ),
         ),
         child: Padding(
           padding: const EdgeInsets.only(left: 8),

@@ -112,9 +112,7 @@ String workshopSourceName(L10n l10n, WorkshopPublishSource source) {
   return name.isEmpty ? (source.fromFile ? l10n.workshopPublishFromFile : source.localId) : name;
 }
 
-/// What on this phone can be sent in: the person's own pixel pets and the
-/// companion they have now. A source the workshop will not take is listed
-/// with the reason instead of being left out.
+/// Local packages and a ZIP picker. A blocked local package shows the reason.
 class WorkshopPublishSourceList extends ConsumerWidget {
   const WorkshopPublishSourceList({super.key, required this.onPick});
 
@@ -127,62 +125,50 @@ class WorkshopPublishSourceList extends ConsumerWidget {
     final access = ref.watch(workshopAccessProvider);
     void reload() => unawaited(ref.read(workshopPublishSourcesProvider.notifier).refresh());
 
-    if (sources.loading && sources.values.isEmpty) {
-      return const Padding(
-        padding: EdgeInsets.only(top: 48, bottom: 24),
-        child: Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
-      );
-    }
+    final waiting = sources.loading && sources.values.isEmpty;
+    final empty = !sources.loading && sources.values.isEmpty;
     final issues = sources.issues;
     final notes = [
       if (issues.containsKey('all'))
         WorkshopNote(l10n.workshopPublishSourcesIssue, actionLabel: l10n.commonRetry, onAction: reload),
       if (issues.containsKey('pet'))
         WorkshopNote(l10n.workshopPublishPetsIssue, actionLabel: l10n.commonRetry, onAction: reload),
+      if (issues.containsKey('theme'))
+        WorkshopNote(l10n.workshopPublishThemesIssue, actionLabel: l10n.commonRetry, onAction: reload),
       if (issues['companion'] case final issue?)
-        if (issue.code == 'workshop_companion_unavailable')
-          WorkshopNote(l10n.workshopPublishNoCompanion)
-        else
-          WorkshopNote(l10n.workshopPublishCompanionIssue, actionLabel: l10n.commonRetry, onAction: reload),
+        if (issue.code != 'workshop_companion_unavailable')
+          WorkshopNote(l10n.workshopPublishCompanionIssue, actionLabel: l10n.commonRetry, onAction: reload)
+        else if (!empty)
+          WorkshopNote(l10n.workshopPublishNoCompanion),
     ];
-    if (sources.values.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.only(top: 24, bottom: 12),
-        child: Column(
-          children: [
-            EmptyView(
-              icon: AppIcons.workshop,
-              title: l10n.workshopPublishSourcesEmptyTitle,
-              message: l10n.workshopPublishSourcesEmptyMessage,
-            ),
-            const SizedBox(height: 16),
-            ListPageCard(children: [_FileRow(onPick: onPick)]),
-            // "No companion here" is what the empty state already says; a
-            // companion that could not be read is a reason worth showing.
-            if (issues.containsKey('all') ||
-                issues.containsKey('pet') ||
-                (issues['companion'] != null && issues['companion']!.code != 'workshop_companion_unavailable')) ...[
-              const SizedBox(height: 20),
-              ...notes,
-            ],
-          ],
-        ),
-      );
-    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         ListPageCard(
           children: [
+            _FileRow(onPick: onPick),
             for (final source in sources.values)
               _SourceRow(
                 source: source,
                 block: workshopPublishBlock(access, source.kind),
                 onTap: () => onPick(source),
               ),
-            _FileRow(onPick: onPick),
           ],
         ),
+        if (waiting)
+          const Padding(
+            padding: EdgeInsets.symmetric(vertical: 24),
+            child: Center(child: SizedBox.square(dimension: 22, child: CircularProgressIndicator(strokeWidth: 2))),
+          ),
+        if (empty)
+          Padding(
+            padding: const EdgeInsets.only(top: 24, bottom: 12),
+            child: EmptyView(
+              icon: AppIcons.workshop,
+              title: l10n.workshopPublishSourcesEmptyTitle,
+              message: l10n.workshopPublishSourcesEmptyMessage,
+            ),
+          ),
         if (notes.isNotEmpty) ...[const SizedBox(height: 12), ...notes],
       ],
     );
@@ -212,9 +198,7 @@ class _SourceRow extends StatelessWidget {
   }
 }
 
-/// 「从文件选择」: a pet or companion zip that is not on this phone. It goes
-/// through the same import as 导入 first, so a file of the wrong shape is
-/// turned away here with the import's reason; what is in use stays as it is.
+/// 「从文件选择」: validate a ZIP without changing what's installed.
 class _FileRow extends ConsumerStatefulWidget {
   const _FileRow({required this.onPick});
 
@@ -230,11 +214,11 @@ class _FileRowState extends ConsumerState<_FileRow> {
   Future<void> _pick() async {
     final stage = ref.read(workshopFileStagerProvider);
     final l10n = context.l10n;
-    final picked = await FilePicker.pickFile();
-    if (picked == null || !mounted) return;
     setState(() => _busy = true);
     File? copy;
     try {
+      final picked = await FilePicker.pickFile();
+      if (picked == null || !mounted) return;
       // Picks may be content URIs: bring it somewhere the unzipper can seek.
       copy = File('${(await getTemporaryDirectory()).path}/workshop-pick-${DateTime.now().microsecondsSinceEpoch}.zip');
       final sink = copy.openWrite();
@@ -246,7 +230,12 @@ class _FileRowState extends ConsumerState<_FileRow> {
       final source = await stage(copy);
       if (mounted) widget.onPick(source);
     } on Object catch (error) {
-      if (mounted) showBriefNotice(context, workshopErrorLine(l10n, workshopLocalError(error).code));
+      if (mounted) {
+        showBriefNotice(
+          context,
+          copy == null ? l10n.workshopErrorStorage : workshopErrorLine(l10n, workshopLocalError(error).code),
+        );
+      }
     } finally {
       try { await copy?.delete(); } on Object { /* A cache file. */ }
       if (mounted) setState(() => _busy = false);
@@ -301,14 +290,16 @@ class WorkshopPublishForm extends ConsumerStatefulWidget {
     required this.onNext,
     required this.onCover,
     this.cover,
+    this.generatingCover = false,
     this.notes = const [],
   });
 
   final WorkshopPublishSource source;
   final WorkshopPublicationInput seed;
 
-  /// The page's copy of the companion cover in [source], for its thumbnail.
+  /// The page's copy of the cover in [source], for its thumbnail.
   final WorkshopCover? cover;
+  final bool generatingCover;
 
   /// Another cover was taken by the state layer, or none.
   final ValueChanged<WorkshopCover?> onCover;
@@ -335,8 +326,11 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
   late final _source = TextEditingController(text: widget.seed.source);
   late final _description = TextEditingController(text: widget.seed.description);
   late final _tags = TextEditingController(text: workshopTagsLine(widget.seed.tags));
-  // A licence the workshop does not offer is not kept behind the chips.
+  // A licence or category the workshop does not offer is not kept behind the chips.
   late final _license = ValueNotifier(_offered().contains(widget.seed.license) ? widget.seed.license : '');
+  late final _category = ValueNotifier(
+    _offeredCategories().contains(widget.seed.category) ? widget.seed.category : '',
+  );
   late final _minApp = widget.seed.minApp;
   late final _edits = Listenable.merge([
     _titleZh,
@@ -345,6 +339,7 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
     _version,
     _author,
     _source,
+    _category,
     _description,
     _tags,
     _license,
@@ -360,6 +355,7 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
       controller.dispose();
     }
     _license.dispose();
+    _category.dispose();
     super.dispose();
   }
 
@@ -371,6 +367,30 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
       for (final license in workshopLicenses)
         if (allowed.contains(license)) license,
     ];
+  }
+
+  /// Controlled categories offered for this submission's kind.
+  List<String> _offeredCategories() {
+    final caps = ref.read(workshopAccessProvider).capabilities;
+    return caps?.categoriesFor(widget.source.kind) ?? workshopCategoriesByKind[widget.source.kind] ?? const [];
+  }
+
+  void _toggleRecommendedTag(String tag) {
+    final existing = workshopTagsOf(_tags.text);
+    final key = tag.toLowerCase();
+    final idx = existing.indexWhere((item) => item.toLowerCase() == key);
+    final List<String> next;
+    if (idx >= 0) {
+      next = [...existing]..removeAt(idx);
+    } else if (existing.length >= 8) {
+      showBriefNotice(context, context.l10n.workshopPublishBadTags);
+      return;
+    } else {
+      next = [...existing, tag];
+    }
+    final text = workshopTagsLine(next);
+    _tags.value = TextEditingValue(text: text, selection: TextSelection.collapsed(offset: text.length));
+    _edited(PublishField.tags);
   }
 
   static final _lineBreaks = RegExp(r'[\u0000-\u001f]');
@@ -395,6 +415,7 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
     author: _author.text,
     license: _license.value,
     source: _source.text,
+    category: _category.value,
     description: _description.text,
     tags: workshopTagsOf(_tags.text),
   );
@@ -423,7 +444,7 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
     FocusManager.instance.primaryFocus?.unfocus();
     final draft = _draft();
     // The state layer's own rules, before anything is packed or sent.
-    final errors = draft.errors(includeRights: false);
+    final errors = draft.errors(includeRights: false, kind: widget.source.kind);
     if (errors.isNotEmpty) {
       _showErrors(errors);
       return;
@@ -501,6 +522,7 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
                   source: widget.source,
                   cover: widget.cover,
                   onCover: widget.onCover,
+                  generatingCover: widget.generatingCover,
                   enabled: !busy,
                 ),
                 SettingsSection(
@@ -632,6 +654,31 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
                   children: [
                     FormFieldGroup(
                       children: [
+                        if (_offeredCategories() case final categories when categories.isNotEmpty)
+                          FormFieldBlock(
+                            key: _fieldKeys[PublishField.category],
+                            label: l10n.workshopPublishCategory,
+                            error: error(PublishField.category),
+                            helper: l10n.workshopPublishCategoryHelper,
+                            child: ValueListenableBuilder<String>(
+                              valueListenable: _category,
+                              builder: (context, selected, _) => Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  for (final cat in categories)
+                                    CapsuleChoiceChip(
+                                      label: workshopCategoryText(l10n, cat),
+                                      selected: selected == cat,
+                                      onSelected: () {
+                                        _category.value = selected == cat ? '' : cat;
+                                        _edited(PublishField.category);
+                                      },
+                                    ),
+                                ],
+                              ),
+                            ),
+                          ),
                         FormFieldBlock(
                           key: _fieldKeys[PublishField.description],
                           label: l10n.workshopAbout,
@@ -656,12 +703,45 @@ class _WorkshopPublishFormState extends ConsumerState<WorkshopPublishForm> {
                           label: l10n.workshopPublishTags,
                           error: error(PublishField.tags),
                           helper: l10n.workshopPublishTagsHelper,
-                          child: TextField(
-                            key: const ValueKey('workshop-publish-tags'),
-                            controller: _tags,
-                            textInputAction: TextInputAction.done,
-                            onChanged: (_) => _edited(PublishField.tags),
-                            decoration: decoration(PublishField.tags),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              TextField(
+                                key: const ValueKey('workshop-publish-tags'),
+                                controller: _tags,
+                                textInputAction: TextInputAction.done,
+                                onChanged: (_) => _edited(PublishField.tags),
+                                decoration: decoration(PublishField.tags),
+                              ),
+                              if (widget.source.recommendedTags case final suggested when suggested.isNotEmpty) ...[
+                                const SizedBox(height: 10),
+                                Text(
+                                  l10n.workshopPublishRecommendedTags,
+                                  style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                                    color: DshColors.of(context).textTertiary,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                ValueListenableBuilder<TextEditingValue>(
+                                  valueListenable: _tags,
+                                  builder: (context, value, _) {
+                                    final active = workshopTagsOf(value.text).map((t) => t.toLowerCase()).toSet();
+                                    return Wrap(
+                                      spacing: 6,
+                                      runSpacing: 6,
+                                      children: [
+                                        for (final tag in suggested)
+                                          CapsuleChoiceChip(
+                                            label: tag,
+                                            selected: active.contains(tag.toLowerCase()),
+                                            onSelected: () => _toggleRecommendedTag(tag),
+                                          ),
+                                      ],
+                                    );
+                                  },
+                                ),
+                              ],
+                            ],
                           ),
                         ),
                       ],
@@ -825,7 +905,10 @@ class WorkshopPublishReview extends ConsumerWidget {
             avatar: WorkshopAvatar(meta, size: 64),
             title: workshopTitleOf(meta, Localizations.localeOf(context).languageCode),
             subtitle: l10n.workshopByAuthor(meta.author),
-            badges: [PluginBadge(workshopKindText(l10n, meta.kind))],
+            badges: [
+              PluginBadge(workshopKindText(l10n, meta.kind)),
+              if (meta.category case final cat?) PluginBadge(workshopCategoryText(l10n, cat)),
+            ],
           ),
         ),
         Padding(

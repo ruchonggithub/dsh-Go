@@ -20,8 +20,8 @@ import '../shell/golden_harness.dart';
 const _noToken = 'start failed: no startup token received within 180s';
 const _noPort = 'start failed: token seen but port 3080 never accepted connections';
 const _waiting = '启动失败，正在停止';
-const _tokenReason = '启动等待已超时（180 秒内未收到启动标记），请查看日志';
-const _portReason = '已收到启动标记，但本机服务端口尚未就绪，请查看日志';
+const _tokenReason = '启动超时（180 秒未收到启动标记），请查看日志。';
+const _portReason = '已收到启动标记，但本机端口未就绪，请查看日志。';
 const _private = 'synthetic-private-token';
 const _execError = '/bin/sh: 1: exec: /usr/local/bin/dsh: Bad address';
 
@@ -111,7 +111,7 @@ void main() {
     AppLocale.use(AppLocale.en);
     expect(
       humanizeRuntimeError(_noToken),
-      'Startup timed out: no startup token arrived within 180 seconds. Check the logs.',
+      'Startup timed out (no startup token after 180 seconds). Check the logs.',
     );
   });
 
@@ -121,7 +121,7 @@ void main() {
     AppLocale.use(AppLocale.en);
     expect(
       humanizeRuntimeError(_noPort),
-      'The startup token arrived, but the local service port did not become ready. Check the logs.',
+      "Startup token received, but the local service port isn't ready. Check the logs.",
     );
   });
 
@@ -193,6 +193,35 @@ void main() {
     expect(engineDetail(status), contains(_portReason));
     expect(engineDetail(status), isNot(contains('未收到启动标记')));
     expect(EngineFailureCard.visibleFor(status), false);
+  });
+
+  testWidgets('engine ring loop repaints without rebuilding its paint widget', (tester) async {
+    await tester.pumpWidget(
+      goldenApp(
+        brightness: Brightness.light,
+        animations: true,
+        home: const Center(child: EngineRing(tone: StatusTone.busy)),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 300));
+    final ringPaint = find.descendant(of: find.byType(EngineRing), matching: find.byType(CustomPaint));
+    final widget = tester.widget<CustomPaint>(ringPaint);
+    final painter = widget.painter!;
+    var repaints = 0;
+    void countRepaint() => repaints++;
+    painter.addListener(countRepaint);
+    try {
+      for (var i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 80));
+        expect(tester.widget<CustomPaint>(ringPaint), same(widget));
+        expect(tester.widget<CustomPaint>(ringPaint).painter, same(painter));
+      }
+      expect(repaints, 4);
+      expect(tester.takeException(), isNull);
+    } finally {
+      painter.removeListener(countRepaint);
+      await tester.pumpWidget(const SizedBox.shrink());
+    }
   });
 
   test('ordinary stopping is not called a startup failure', () {

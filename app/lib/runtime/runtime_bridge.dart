@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:flutter/services.dart';
 
+import 'background_protection.dart';
+
 /// Lifecycle of the on-device Linux runtime and the local DSH server.
 enum RuntimePhase {
   notInstalled,
@@ -200,6 +202,7 @@ class RuntimeStatus {
     this.tawcEngineEnabled = false,
     this.tawcEngineAvailable = false,
     this.tawcEngineActive = false,
+    this.tawcRecoveryAvailable = false,
     this.currentExecutionMode,
     this.launchSelectedMode,
     this.launchSpawned = false,
@@ -209,6 +212,10 @@ class RuntimeStatus {
     this.backgroundTask,
     this.longTaskEligible = false,
     this.continuedRun = false,
+    this.safShareAvailable = false,
+    this.workspaceShareEnabled = false,
+    this.rootMaintenanceEnabled = false,
+    this.documentsAuthority,
   });
 
   const RuntimeStatus.unknown() : this(phase: RuntimePhase.notInstalled);
@@ -274,10 +281,13 @@ class RuntimeStatus {
   final bool directEngineActive;
   final String? directEngineFallbackReason;
 
-  /// The opt-in tawcroot launch (native `TawcrootLaunch`); one of it and Direct is on at most.
+  /// The tawcroot launch, on by default (native `TawcrootLaunch`); one of it and Direct is on at most.
   final bool tawcEngineEnabled;
   final bool tawcEngineAvailable;
   final bool tawcEngineActive;
+
+  /// Android can offer the opt-in launcher for the most recent PRoot failure.
+  final bool tawcRecoveryAvailable;
 
   /// Native process observation, never inferred from the saved direct preference.
   final String? currentExecutionMode;
@@ -297,6 +307,18 @@ class RuntimeStatus {
 
   /// iOS: the system is letting the engine keep running while the app is away.
   final bool continuedRun;
+
+  /// Android: SAF DocumentsProvider sharing switches are supported by this host.
+  final bool safShareAvailable;
+
+  /// Android: `/root/workspace` is currently exposed via SAF DocumentsProvider.
+  final bool workspaceShareEnabled;
+
+  /// Android: full `rootfs` maintenance mode is on and engine startup is locked.
+  final bool rootMaintenanceEnabled;
+
+  /// Android: dynamic DocumentsProvider authority (`<packageName>.documents`).
+  final String? documentsAuthority;
 
   Map<String, Object?> get launchDiagnostics => {
     'directEngineEnabled': directEngineEnabled,
@@ -364,6 +386,7 @@ class RuntimeStatus {
     tawcEngineEnabled: map['tawcEngineEnabled'] == true,
     tawcEngineAvailable: map['tawcEngineAvailable'] == true,
     tawcEngineActive: map['tawcEngineActive'] == true,
+    tawcRecoveryAvailable: map['tawcRecoveryAvailable'] == true,
     currentExecutionMode: map['currentExecutionMode'] as String?,
     launchSelectedMode: map['launchSelectedMode'] as String?,
     launchSpawned: map['launchSpawned'] == true,
@@ -371,6 +394,10 @@ class RuntimeStatus {
     tidyingFiles: map['tidyingFiles'] == true,
     resetPending: map['resetPending'] == true,
     continuedRun: map['continuedRun'] == true,
+    safShareAvailable: map['safShareAvailable'] == true,
+    workspaceShareEnabled: map['workspaceShareEnabled'] == true,
+    rootMaintenanceEnabled: map['rootMaintenanceEnabled'] == true,
+    documentsAuthority: map['documentsAuthority'] as String?,
   );
 }
 
@@ -687,6 +714,24 @@ class RuntimeBridge {
   Future<void> setWorkspaceRecovery(bool enabled) =>
       _methods.invokeMethod<void>('setWorkspaceRecovery', {'enabled': enabled});
 
+  /// Toggles SAF sharing of `/root/workspace` (allowed while the engine runs).
+  Future<void> setWorkspaceShare(bool enabled) =>
+      _methods.invokeMethod<void>('setWorkspaceShare', {'enabled': enabled});
+
+  /// Toggles full `rootfs` maintenance mode. Enabling requires the engine stopped.
+  Future<void> setRootMaintenance(bool enabled) =>
+      _methods.invokeMethod<void>('setRootMaintenance', {'enabled': enabled});
+
+  /// Tries to open the system SAF file browser for [scope] (`workspace` or `rootfs`).
+  /// Returns false when the device hides DocumentsUI or the host doesn't support it.
+  Future<bool> openDocumentsUi({String scope = 'workspace'}) async {
+    try {
+      return await _methods.invokeMethod<bool>('openDocumentsUi', {'scope': scope}) ?? false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   /// Takes effect on the next start; native code rejects changes while active.
   Future<void> setDirectEngine(bool enabled) => _methods.invokeMethod<void>('setDirectEngine', {'enabled': enabled});
   Future<void> setTawcEngine(bool enabled) => _methods.invokeMethod<void>('setTawcEngine', {'enabled': enabled});
@@ -703,6 +748,38 @@ class RuntimeBridge {
 
   /// Opens Android's "All files access" page for this app (fallback when legacy access is off).
   Future<bool> openAllFilesAccess() async => await _methods.invokeMethod<bool>('openAllFilesAccess') ?? false;
+
+  /// Optional native background protection; old hosts expose no switches.
+  Future<BackgroundProtection?> backgroundProtection() async {
+    try {
+      return BackgroundProtection.fromMap(await _methods.invokeMapMethod<Object?, Object?>('backgroundProtection'));
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<BackgroundProtection?> setBackgroundProtection({
+    bool? audioEnabled,
+    bool? locationEnabled,
+    bool? taskEnabled,
+  }) async => BackgroundProtection.fromMap(
+    await _methods.invokeMapMethod<Object?, Object?>('setBackgroundProtection', {
+      'audioEnabled': ?audioEnabled,
+      'locationEnabled': ?locationEnabled,
+      'taskEnabled': ?taskEnabled,
+    }),
+  );
+
+  /// Opens the relevant system settings, without assuming permission was granted.
+  Future<bool> openBackgroundProtectionSettings() async {
+    try {
+      return await _methods.invokeMethod<bool>('openBackgroundProtectionSettings') ?? false;
+    } on MissingPluginException {
+      return false;
+    } on PlatformException {
+      return false;
+    }
+  }
 
   /// Whether Android leaves DSH out of battery optimization; null without the native side.
   Future<bool?> batteryExempt() async {
@@ -774,7 +851,7 @@ class RuntimeBridge {
   /// HarmonyOS: closes the app and opens it again, the only way to another engine start.
   Future<void> reopenApp() => _methods.invokeMethod<void>('reopenApp');
 
-  /// iOS: whether a local turn is running, which is what asks the system to let it go on.
+  /// iOS and Android: report a local turn to the native background protection owner.
   Future<void> setTurnRunning(bool running) => _methods.invokeMethod<void>('turnRunning', {'running': running});
 
   /// Deletes the runtime with everything in /root except [keep].

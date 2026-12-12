@@ -17,7 +17,7 @@ const tavernAuxiliaryDeepSeek = 'deepseek';
 /// can be typed.
 const tavernModels = ['deepseek-flash', 'deepseek-v4-pro'];
 
-/// How a chat is laid out (docs/design/roleplay-ui.md §4): bubbles, full
+/// How a chat is laid out (docs/design/roleplay.md): bubbles, full
 /// width text under the speaker's name, or a stage with one paragraph at a
 /// time (视觉小说).
 enum TavernLayout { bubble, novel, visualNovel }
@@ -37,7 +37,7 @@ const tavernLineHeightRange = (min: 1.0, max: 3.0);
 /// an ST theme taken in (tavern_st_theme.dart); with none, 暖's.
 enum TavernPalette { plain, ember, ocean, rose, st }
 
-/// How fast 视觉小说 types out a page (docs/design/roleplay-ui.md §4); 立即
+/// How fast 视觉小说 types out a page (docs/design/roleplay.md); 立即
 /// shows each page whole.
 enum TavernTextSpeed {
   slow(16),
@@ -75,6 +75,7 @@ class TavernSettings {
     this.islandNoScripts = false,
     this.islandOffline = false,
     this.canvas = false,
+    this.lowPower = false,
     this.costAlert = 0,
     this.loaded = false,
   });
@@ -124,6 +125,10 @@ class TavernSettings {
   /// for 视觉小说; card scripts don't run there yet.
   final bool canvas;
 
+  /// 省电渲染: the cards' web pages (整页画布 and islands) without their blur
+  /// and with endless animations played once (tavern_page_perf.dart).
+  final bool lowPower;
+
   /// 单回合费用提醒: a turn whose reply cost more than this (US dollars, at
   /// DeepSeek's list prices) is said to over the composer. One of
   /// [tavernCostAlerts]; 0 is off.
@@ -170,6 +175,7 @@ class TavernSettings {
     bool? islandNoScripts,
     bool? islandOffline,
     bool? canvas,
+    bool? lowPower,
     double? costAlert,
   }) => TavernSettings(
     model: model ?? this.model,
@@ -189,6 +195,7 @@ class TavernSettings {
     islandNoScripts: islandNoScripts ?? this.islandNoScripts,
     islandOffline: islandOffline ?? this.islandOffline,
     canvas: canvas ?? this.canvas,
+    lowPower: lowPower ?? this.lowPower,
     costAlert: costAlert ?? this.costAlert,
     loaded: true,
   );
@@ -214,6 +221,7 @@ class TavernSettingsController extends Notifier<TavernSettings> {
   static const islandNoScriptsKey = 'tavern.islandNoScripts';
   static const islandOfflineKey = 'tavern.islandOffline';
   static const canvasKey = 'tavern.canvas';
+  static const lowPowerKey = 'tavern.lowPower';
   static const costAlertKey = 'tavern.costAlert';
 
   @override
@@ -252,6 +260,7 @@ class TavernSettingsController extends Notifier<TavernSettings> {
         islandNoScripts: prefs.getBool(islandNoScriptsKey) ?? false,
         islandOffline: prefs.getBool(islandOfflineKey) ?? false,
         canvas: prefs.getBool(canvasKey) ?? false,
+        lowPower: prefs.getBool(lowPowerKey) ?? false,
         costAlert: _within(prefs.getDouble(costAlertKey), tavernCostAlertRange, 0),
         loaded: true,
       );
@@ -370,6 +379,11 @@ class TavernSettingsController extends Notifier<TavernSettings> {
     await _save((prefs) => prefs.setBool(canvasKey, on));
   }
 
+  Future<void> setLowPower(bool on) async {
+    state = state.copyWith(lowPower: on);
+    await _save((prefs) => prefs.setBool(lowPowerKey, on));
+  }
+
   Future<void> setCostAlert(double usd) async {
     state = state.copyWith(costAlert: usd);
     await _save((prefs) => prefs.setDouble(costAlertKey, usd));
@@ -435,9 +449,8 @@ final tavernChatLayoutProvider = NotifierProvider.autoDispose.family<TavernChatL
   TavernChatLayoutController.new,
 );
 
-/// How a character's chats show what the card writes (docs/design/
-/// roleplay-roadmap.md P1, 渲染级别): as text, HTML in islands of its own
-/// within each message, or the whole story on one page (整页画布).
+/// How a character's chats render card output (渲染级别): as text, HTML in
+/// islands of its own within each message, or the whole story on one page (整页画布).
 enum TavernRender { text, islands, canvas }
 
 /// A character's own [TavernRender], over 酒馆设置 › 显示; null follows those.

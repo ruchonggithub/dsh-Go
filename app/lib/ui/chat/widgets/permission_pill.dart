@@ -1,5 +1,4 @@
-// The permission pill above the composer (docs/design/settings-ia.md §4.4):
-// the conversation is looser than 工作区内修改 — 「⚠ 完全权限 ›」 — and a tap
+// The permission pill above the composer: the conversation is looser than 工作区内修改 — 「⚠ 完全权限 ›」 — and a tap
 // opens its permissions. Grown out of [AutoApprovePill], which still says
 // 「自动允许中 ×」 while this client allows everything itself. While a reply
 // generates, either one sits right of the activity strip ([StripRiskChip]).
@@ -15,7 +14,7 @@ import '../../theme/theme.dart';
 
 export 'auto_approve_pill.dart' show AutoApprovePill;
 
-/// The pills' shared geometry; `test/chat/permission_pill_test.dart` measures it.
+/// The pills' shared geometry; `test/chat/plus_panel_test.dart` measures it.
 abstract final class PermissionPillMetrics {
   /// As high as the plugin capsules they lead (`CapsuleMetrics.height`).
   static const height = 34.0;

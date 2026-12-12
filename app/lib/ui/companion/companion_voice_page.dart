@@ -28,10 +28,13 @@ import '../theme/app_icons.dart';
 import '../theme/semantic_colors.dart';
 
 class CompanionVoicePage extends ConsumerStatefulWidget {
-  const CompanionVoicePage({super.key, this.shared = false});
+  const CompanionVoicePage({super.key, this.shared = false, this.beforePreview});
 
   /// 朗读的声音 (the app's), not hers.
   final bool shared;
+
+  /// Retires the room's pending speech before the preview takes over.
+  final VoidCallback? beforePreview;
 
   @override
   ConsumerState<CompanionVoicePage> createState() => _CompanionVoicePageState();
@@ -180,13 +183,12 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
   /// fields show what this one has.
   Future<void> _choosePreset(CompanionVoiceSettings s, String id) async {
     final merged = _fromFields(s);
-    _seen = merged;
     final next = merged.copyWith(preset: id);
+    _seen = next;
     _presetKey.text = next.presetKey;
     _presetVoice.text = next.presetVoice;
     setState(() => _preview = null);
     await _store.update(next);
-    _seen = next;
   }
 
   /// Size and, for WAV, length of the kept recording, for its row.
@@ -210,7 +212,7 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
     if (mounted) setState(() => _recording = text);
   }
 
-  Future<void> _pickRecording(CompanionVoiceSettings s) async {
+  Future<void> _pickRecording() async {
     final l10n = context.l10n;
     setState(() {
       _picking = true;
@@ -224,7 +226,7 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
       final folder = await ref.read(companionVoiceSampleFolderProvider)();
       final file = await companionKeepRecording(bytes, folder);
       if (!mounted) return;
-      await _set(s.copyWith(cloneOn: true, cloneSample: file.path));
+      await _set(ref.read(companionVoiceSettingsProvider)!.copyWith(cloneSample: file.path));
       await _describe(file.path);
       if (mounted) setState(() => _preview = null);
     } on CompanionVoiceError catch (error) {
@@ -259,6 +261,7 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
     // On only with a voice that can be heard: she says hello in it.
     final next = _fromFields(s).copyWith(on: true);
     setState(() => _preview = '');
+    widget.beforePreview?.call();
     final why = await _speaker.preview(_speaking(next), context.l10n.companionVoiceHello);
     if (!mounted) return;
     setState(() => _preview = why ?? 'ok');
@@ -269,6 +272,7 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
     _flush();
     setState(() => _preview = '');
     final hello = widget.shared ? context.l10n.speechVoiceHello : context.l10n.companionVoiceHello;
+    widget.beforePreview?.call();
     final why = await _speaker.preview(_speaking(_fromFields(s)), hello);
     if (mounted) setState(() => _preview = why ?? 'ok');
   }
@@ -487,7 +491,7 @@ class _CompanionVoicePageState extends ConsumerState<CompanionVoicePage> {
                           ),
                           const SizedBox(width: 12),
                           FilledButton.tonal(
-                            onPressed: _picking ? null : () => unawaited(_pickRecording(s)),
+                            onPressed: _picking ? null : () => unawaited(_pickRecording()),
                             child: Text(s.cloneSample.isEmpty ? l10n.companionClonePick : l10n.companionCloneReplace),
                           ),
                         ],

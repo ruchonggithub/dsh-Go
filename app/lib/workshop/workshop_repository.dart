@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:archive/archive.dart';
@@ -7,6 +8,11 @@ import 'package:flutter/services.dart';
 
 import '../companion/companion_pack.dart';
 import '../pets/pet_library.dart';
+import '../pets/pet_pack_validator.dart' show PetArchive, PetValidationException;
+import '../state/market_stats.dart' show marketClientTelemetryHeader;
+import '../themes/theme_library.dart';
+import '../themes/theme_pack.dart';
+import '../themes/theme_pack_validator.dart';
 import '../update/downloader.dart';
 import '../update/installer.dart';
 import '../update/update_config.dart' show DownloadUrl;
@@ -71,9 +77,10 @@ abstract interface class WorkshopPackages {
 }
 
 class LocalWorkshopPackages implements WorkshopPackages {
-  const LocalWorkshopPackages({required this.pets, required this.companion});
+  const LocalWorkshopPackages({required this.pets, required this.companion, this.themes});
   final PetLibrary pets;
   final CompanionPackStore companion;
+  final ThemeLibrary? themes;
 
   @override
   Future<List<WorkshopLocalEntry>> installed() async {
@@ -85,6 +92,16 @@ class LocalWorkshopPackages implements WorkshopPackages {
         else
           WorkshopInstallationIssue(localId: entry.key, issue: entry.value.issue!),
     ];
+    if (themes case final themeLib?) {
+      final themeFound = await themeLib.workshopReceipts();
+      for (final entry in themeFound.entries) {
+        if (entry.value.receipt case final receipt?) {
+          result.add(WorkshopInstalled(localId: entry.key, receipt: receipt, issue: entry.value.issue));
+        } else {
+          result.add(WorkshopInstallationIssue(localId: entry.key, issue: entry.value.issue!));
+        }
+      }
+    }
     // Listing isolates expected failures from this slot, including recovery.
     // Errors not converted by the store still escape this boundary.
     try {
@@ -94,6 +111,12 @@ class LocalWorkshopPackages implements WorkshopPackages {
           workshopInvalid('workshop_install_record');
         }
         result.add(WorkshopInstalled(localId: 'companion', receipt: character));
+      }
+      // The others on her shelf are installed too, each under her own key.
+      for (final entry in await companion.roster()) {
+        if (!entry.active && entry.workshop?.kind == 'companion') {
+          result.add(WorkshopInstalled(localId: '$_shelvedCompanion${entry.key}', receipt: entry.workshop!));
+        }
       }
     } on WorkshopException catch (error) {
       result.add(WorkshopInstallationIssue(localId: 'companion', issue: workshopLocalError(error).code));
@@ -105,7 +128,13 @@ class LocalWorkshopPackages implements WorkshopPackages {
     return result;
   }
   @override
-  Future<int> copyOverhead(String kind) async => kind == 'companion' ? await companion.runtimeBytes() : 0;
+  Future<int> copyOverhead(String kind) async {
+    if (kind != 'companion') return 0;
+    final bytes = await companion.runtimeBytes();
+    // Workshop characters bring no runtime; a bundled pack can supply the first one.
+    if (bytes == 0 && !await hasBundledCompanionPack()) workshopInvalid('workshop_runtime_missing');
+    return bytes;
+  }
 
   @override
   Future<WorkshopInstalled> install(File archive, WorkshopReceipt receipt, {required bool replaceExisting}) async {
@@ -114,8 +143,31 @@ class LocalWorkshopPackages implements WorkshopPackages {
         final result = await pets.install(archive, workshop: receipt, replaceExisting: replaceExisting);
         return WorkshopInstalled(localId: result.id, receipt: receipt);
       case 'companion':
-        await companion.install(archive.path, workshop: receipt, replaceExisting: replaceExisting);
+        try {
+          await companion.install(archive.path, workshop: receipt, replaceExisting: replaceExisting);
+        } on CompanionPackException catch (error) {
+          // Her first companion on this phone: a pack from the Workshop carries
+          // no runtime, so the one inside the app goes in first, as a file
+          // import does (she then waits on the shelf).
+          if (error.problem != CompanionPackProblem.noRuntime) rethrow;
+          final bundled = await loadBundledCompanionPack();
+          if (bundled == null) rethrow;
+          final stamp = DateTime.now().microsecondsSinceEpoch;
+          final runtime = File('${companion.root.parent.path}/companion-runtime-$stamp.zip');
+          try {
+            await runtime.writeAsBytes(bundled, flush: true);
+            await companion.installBundled(runtime.path);
+          } finally {
+            if (await runtime.exists()) await runtime.delete();
+          }
+          await companion.install(archive.path, workshop: receipt, replaceExisting: replaceExisting);
+        }
         return WorkshopInstalled(localId: 'companion', receipt: receipt);
+      case 'theme':
+        final themeLib = themes;
+        if (themeLib == null) workshopInvalid('workshop_unsupported_kind');
+        final result = await themeLib.install(archive, workshop: receipt, replaceExisting: replaceExisting);
+        return WorkshopInstalled(localId: result.id, receipt: receipt);
       default: workshopInvalid('workshop_unsupported_kind');
     }
   }
@@ -123,7 +175,16 @@ class LocalWorkshopPackages implements WorkshopPackages {
   Future<void> remove(WorkshopInstalled installed) async {
     switch (installed.receipt.kind) {
       case 'pet': await pets.remove(installed.localId, expectedWorkshop: installed.receipt);
+      case 'companion' when installed.localId.startsWith(_shelvedCompanion):
+        await companion.removeShelved(
+          installed.localId.substring(_shelvedCompanion.length),
+          expectedWorkshop: installed.receipt,
+        );
       case 'companion': await companion.remove(expectedWorkshop: installed.receipt);
+      case 'theme':
+        final themeLib = themes;
+        if (themeLib == null) workshopInvalid('workshop_unsupported_kind');
+        await themeLib.remove(installed.localId, expectedWorkshop: installed.receipt);
       default: workshopInvalid('workshop_unsupported_kind');
     }
   }
@@ -141,6 +202,7 @@ class WorkshopPublication {
   String get author => _value.author;
   String get license => _value.license;
   String get source => _value.source;
+  String? get category => _value.category;
   String? get previewSource => _value.previewSource;
   WorkshopMetadata withArchive(String sha256, int size) => WorkshopMetadata.fromJson({..._value.toJson(), 'sha256': sha256, 'size': size});
 }
@@ -151,6 +213,55 @@ class WorkshopPreparedUpload {
   final WorkshopMetadata metadata;
   /// The UI can show exactly which archive members will be submitted.
   final List<String> files;
+}
+
+/// A verified, zero-persistence theme pack ready for live preview.
+///
+/// For already-installed themes, [tempDir] and [tempFontId] are null so
+/// [dispose] leaves the installed theme intact. For downloaded previews,
+/// [dispose] forgets temporary fonts, evicts cached preview images, and deletes
+/// [tempDir].
+class WorkshopThemePreviewSession {
+  WorkshopThemePreviewSession({
+    required this.pack,
+    required this.fonts,
+    this.tempFontId,
+    this.tempDir,
+  });
+
+  final ThemePack pack;
+  final Map<String, String> fonts;
+  final String? tempFontId;
+  final Directory? tempDir;
+
+  bool _disposed = false;
+  bool get disposed => _disposed;
+
+  Future<void> dispose() async {
+    if (_disposed) return;
+    _disposed = true;
+    if (tempFontId case final id?) {
+      ThemeFonts.instance.forget(id);
+    }
+    final dir = tempDir;
+    if (dir == null) return;
+    try {
+      if (await dir.exists()) {
+        await for (final entity in dir.list(followLinks: false)) {
+          if (entity is File && themeImageExtensions.any(entity.path.toLowerCase().endsWith)) {
+            try {
+              evictThemeImage(entity);
+            } on Object {
+              // Pure Dart tests without PaintingBinding initialized.
+            }
+          }
+        }
+        await dir.delete(recursive: true);
+      }
+    } on FileSystemException {
+      // Best-effort cleanup of the isolated temp preview folder.
+    }
+  }
 }
 
 class WorkshopRepository {
@@ -190,7 +301,7 @@ class WorkshopRepository {
     return installed.map((item) {
       if (item is! WorkshopInstalled) return WorkshopInstalledState(installed: item, unavailable: item.issue);
       final receipt = item.receipt;
-      if (receipt.origin != client.origin) return WorkshopInstalledState(installed: item, unavailable: 'workshop_other_origin');
+      if (!receipt.matchesOrigin(client.origin)) return WorkshopInstalledState(installed: item, unavailable: 'workshop_other_origin');
       final entry = catalog.find(receipt.kind, receipt.id);
       final withdrawn = catalog.blocked(receipt.kind, receipt.id, receipt.version);
       if (receipt.kind == 'companion' && !catalog.features.companion) {
@@ -209,7 +320,7 @@ class WorkshopRepository {
 
   WorkshopItemState _state(WorkshopCatalog catalog, WorkshopEntry entry, List<WorkshopLocalEntry> installed) {
     final meta = entry.metadata;
-    final old = installed.whereType<WorkshopInstalled>().where((item) => item.receipt.origin == client.origin && item.receipt.identity == meta.identity).firstOrNull;
+    final old = installed.whereType<WorkshopInstalled>().where((item) => item.receipt.matchesOrigin(client.origin) && item.receipt.identity == meta.identity).firstOrNull;
     var unavailable = catalog.unavailable(entry, appVersion);
     var update = false;
     if (old != null) {
@@ -258,8 +369,8 @@ class WorkshopRepository {
     void cancelled() { if (cancel?.isCancelled ?? false) workshopInvalid('workshop_cancelled'); }
     cancelled();
     final entry = await _current(requested), meta = entry.metadata;
-    await _keepDownload(meta.sha256);
     final overhead = await packages.copyOverhead(meta.kind);
+    await _keepDownload(meta.sha256);
     // Existing bytes already consume disk; this deliberately reserves a full
     // new ZIP, a full staging tree and a little metadata/journal headroom.
     final installSpace = workshopExpandedBytes + overhead + 4 * 1024 * 1024;
@@ -296,12 +407,191 @@ class WorkshopRepository {
     return packages.remove(installed);
   });
 
+  /// Prepares a Workshop theme pack for live zero-persistence preview.
+  ///
+  /// - If the exact same `(origin, id, version, sha256)` theme is already
+  ///   installed locally without issues, loads it directly without touching disk.
+  /// - Otherwise downloads and verifies the archive against the current catalog
+  ///   (SHA-256, size, [ThemePackValidator.validateThemeArchive]), extracts only
+  ///   referenced assets into an isolated temp directory (never `<appSupport>/themes/`
+  ///   or `.workshop-source.json`), and loads bundled fonts under a disposable id.
+  Future<WorkshopThemePreviewSession> prepareThemePreview(
+    WorkshopEntry requested, {
+    CancelToken? cancel,
+    void Function(DownloadProgress)? onProgress,
+    void Function()? onVerifying,
+    Directory? previewTempRoot,
+  }) => _exclusive(() async {
+    void cancelled() { if (cancel?.isCancelled ?? false) workshopInvalid('workshop_cancelled'); }
+    cancelled();
+    if (requested.metadata.kind != 'theme') workshopInvalid('workshop_unsupported_kind');
+
+    // Fast path: reuse an already-installed identical Workshop theme without downloading.
+    final reqMeta = requested.metadata;
+    final pkgs = packages;
+    if (pkgs is LocalWorkshopPackages && pkgs.themes != null) {
+      final installed = await pkgs.installed();
+      final match = installed.whereType<WorkshopInstalled>().where((item) =>
+        item.issue == null &&
+        item.receipt.matchesOrigin(client.origin) &&
+        item.receipt.kind == 'theme' &&
+        item.receipt.id == reqMeta.id &&
+        item.receipt.version == reqMeta.version &&
+        item.receipt.sha256 == reqMeta.sha256,
+      ).firstOrNull;
+      if (match != null) {
+        try {
+          final pack = await pkgs.themes!.load(match.localId);
+          final fonts = await ThemeFonts.instance.loadFor(pack);
+          return WorkshopThemePreviewSession(pack: pack, fonts: fonts);
+        } on Object {
+          // Local copy unreadable: fall through to fresh isolated download.
+        }
+      }
+    }
+
+    final entry = await _current(requested), meta = entry.metadata;
+    await _keepDownload(meta.sha256);
+    final previewSpace = themeTotalAssetByteCap + 4 * 1024 * 1024;
+    await _space(meta.size + previewSpace);
+    cancelled();
+    final transport = _WorkshopDownloadHttp(client.http, client.origin.resolve(meta.archivePath), meta.size);
+    final downloader = ApkDownloader(http: transport, directory: downloadDirectory, hasher: _hasher);
+    final outcome = await downloader.download(
+      fileName: '${meta.sha256}.zip',
+      sha256: meta.sha256,
+      urls: [DownloadUrl(client.origin.resolve(meta.archivePath), mirrorId: null, label: 'Workshop')],
+      expectedSize: meta.size,
+      cancel: cancel,
+      onProgress: onProgress,
+      onVerifying: onVerifying,
+    );
+    cancelled();
+    final File archiveFile;
+    switch (outcome) {
+      case DownloadCancelled(): workshopInvalid('workshop_cancelled');
+      case DownloadFailed(:final failure):
+        if (transport.failure case final error?) throw error;
+        if (failure == DownloadFailure.storage) await _space(previewSpace);
+        workshopInvalid(switch (failure) {
+          DownloadFailure.network => 'workshop_network',
+          DownloadFailure.unavailable => 'workshop_download_unavailable',
+          DownloadFailure.checksum => 'workshop_sha_mismatch',
+          DownloadFailure.storage => 'workshop_storage',
+        });
+      case DownloadDone(:final file):
+        archiveFile = file;
+    }
+    if (await archiveFile.length() != meta.size) workshopInvalid('workshop_size_mismatch');
+    await _current(entry);
+    cancelled();
+
+    final bytes = await workshopArchiveSnapshot(archiveFile, meta);
+    final ValidatedThemePack validated;
+    try {
+      final archive = PetArchive.read(bytes);
+      if (archive.manifestPaths('theme.json').isEmpty) {
+        workshopInvalid('workshop_theme_no_pack');
+      }
+      validated = ThemePackValidator.validateThemeArchive(archive);
+    } on ThemeValidationException catch (error) {
+      throw WorkshopException(_mapThemeValidationCode(error.code));
+    } on PetValidationException catch (error) {
+      throw WorkshopException(_mapThemeValidationCode(error.code));
+    }
+    if (validated.pack.id != meta.id) workshopInvalid('workshop_theme_bad_pack');
+    cancelled();
+
+    final baseTemp = previewTempRoot ?? Directory.systemTemp;
+    await baseTemp.create(recursive: true);
+    final tempDir = await baseTemp.createTemp('workshop-theme-preview-');
+    final stamp = DateTime.now().microsecondsSinceEpoch;
+    final tempFontId = 'preview-$stamp';
+    try {
+      for (final asset in validated.assets.entries) {
+        await File('${tempDir.path}/${asset.key}').writeAsBytes(asset.value, flush: true);
+      }
+      await File('${tempDir.path}/theme.json').writeAsString(jsonEncode(validated.json), flush: true);
+      final pack = ThemePack.parse(validated.json, folderPath: tempDir.path).copyWith(
+        id: tempFontId,
+        assetRevision: stamp,
+      );
+      final fonts = await ThemeFonts.instance.loadFor(pack);
+      cancelled();
+      return WorkshopThemePreviewSession(
+        pack: pack,
+        fonts: fonts,
+        tempFontId: tempFontId,
+        tempDir: tempDir,
+      );
+    } on Object {
+      ThemeFonts.instance.forget(tempFontId);
+      try {
+        if (await tempDir.exists()) await tempDir.delete(recursive: true);
+      } on FileSystemException {
+        // Best-effort cleanup after failure.
+      }
+      rethrow;
+    }
+  });
+
   /// Exporting is explicit; no account settings or personal state are read.
-  Future<WorkshopPreparedUpload> preparePet(PetLibrary library, String localId, File destination, WorkshopPublication publication) => _exclusive(() async {
+  Future<WorkshopPreparedUpload> preparePet(PetLibrary library, String localId, File destination, WorkshopPublication publication,
+    {bool petIdleDownscale = false}) => _exclusive(() async {
     if (publication.kind != 'pet') workshopInvalid('workshop_unsupported_kind');
     final file = await library.exportZip(localId, destination, publicId: publication.id,
       author: publication.author, license: publication.license, source: publication.source);
-    return _prepared(file, publication);
+    return _prepared(file, publication, petIdleDownscale: petIdleDownscale);
+  });
+
+  Future<WorkshopPreparedUpload> prepareTheme(
+    ThemeLibrary library,
+    String localId,
+    File destination,
+    WorkshopPublication publication, {
+    WorkshopPreviewInput? preview,
+  }) => _exclusive(() async {
+    if (publication.kind != 'theme') workshopInvalid('workshop_unsupported_kind');
+    if (publication.previewSource != null && preview == null) workshopInvalid('workshop_preview_missing');
+    if (preview?.source != publication.previewSource) workshopInvalid('workshop_bad_metadata');
+    if (preview == null) {
+      final file = await library.exportZip(
+        localId,
+        destination,
+        publicId: publication.id,
+        author: publication.author,
+        license: publication.license,
+        source: publication.source,
+      );
+      return _prepared(file, publication);
+    }
+    final target = await workshopExportTarget(destination);
+    Directory? owned;
+    try {
+      await target.parent.create(recursive: true);
+      final directory = await target.parent.createTemp('.workshop-theme-preview-');
+      owned = directory;
+      final exported = await library.exportZip(
+        localId,
+        File('${directory.path}/theme.zip'),
+        publicId: publication.id,
+        author: publication.author,
+        license: publication.license,
+        source: publication.source,
+      );
+      final bytes = await compute(workshopThemePreviewZip, (await exported.readAsBytes(), preview));
+      await workshopCommitExport(target, (staging) async {
+        await staging.writeAsBytes(bytes, flush: true);
+      });
+      return await _prepared(target, publication);
+    } finally {
+      final directory = owned;
+      try {
+        if (directory != null && await directory.exists()) await directory.delete(recursive: true);
+      } on FileSystemException {
+        // Ignored.
+      }
+    }
   });
 
   Future<WorkshopPreparedUpload> prepareCompanion(CompanionPackStore store, File destination, WorkshopPublication publication,
@@ -344,13 +634,15 @@ class WorkshopRepository {
     }
   });
 
-  Future<WorkshopPreparedUpload> _prepared(File file, WorkshopPublication publication) async {
+  Future<WorkshopPreparedUpload> _prepared(File file, WorkshopPublication publication, {bool petIdleDownscale = false}) async {
     final size = await file.length();
     if (size < 1 || size > workshopArchiveBytes) workshopInvalid('workshop_body_too_large');
     final metadata = publication.withArchive(await _hasher(file), size);
     final bytes = await workshopArchiveSnapshot(file, metadata);
     final archive = ZipDecoder().decodeBytes(bytes);
-    if (publication.previewSource == 'pet-idle') workshopCheckPetPreview(archive);
+    if (publication.previewSource == 'pet-idle') {
+      workshopCheckPetPreview(archive, petIdleDownscale: petIdleDownscale);
+    }
     return WorkshopPreparedUpload(file: file, metadata: metadata,
       files: List.unmodifiable(archive.files.where((f) => f.isFile).map((f) => f.name).toList()..sort()));
   }
@@ -384,6 +676,12 @@ const Set<String> workshopPackageValidationCodes = {
   'workshop_pet_missing_sheet',
   'workshop_pet_bad_sheet',
   'workshop_pet_too_large',
+  'workshop_theme_not_a_zip',
+  'workshop_theme_no_pack',
+  'workshop_theme_bad_pack',
+  'workshop_theme_missing_asset',
+  'workshop_theme_bad_asset',
+  'workshop_theme_too_large',
   'workshop_companion_bad_index',
   'workshop_companion_bad_json',
   'workshop_companion_bad_metadata',
@@ -415,6 +713,11 @@ WorkshopException workshopLocalError(Object error) {
   if (error is PetImportException) {
     errno = error.osErrorCode;
     if (error.problem != PetImportProblem.storage) return WorkshopException('workshop_pet_${_problemName(error.problem.name)}');
+  } else if (error is ThemeImportException) {
+    errno = error.osErrorCode;
+    if (error.problem != ThemeImportProblem.storage) {
+      return WorkshopException('workshop_theme_${_problemName(error.problem.name)}');
+    }
   } else if (error is CompanionPackException) {
     errno = error.osErrorCode;
     if (error.detail == 'companion_readers_busy') return const WorkshopException('workshop_readers_busy');
@@ -428,6 +731,34 @@ WorkshopException workshopLocalError(Object error) {
 }
 
 String _problemName(String name) => name.replaceAllMapped(RegExp('[A-Z]'), (m) => '_${m[0]!.toLowerCase()}');
+
+String _mapThemeValidationCode(String code) {
+  if (const {
+    'archive-size',
+    'archive-entries',
+    'archive-expanded-size',
+    'archive-member-size',
+    'theme-size',
+    'theme-asset-too-large',
+    'theme-asset-total-size',
+  }.contains(code)) {
+    return 'workshop_theme_too_large';
+  }
+  if (code == 'theme-asset-missing' || code == 'archive-member-missing') {
+    return 'workshop_theme_missing_asset';
+  }
+  if (code == 'archive-path' ||
+      code == 'theme-asset-alias' ||
+      code.startsWith('theme-png-') ||
+      code.startsWith('theme-image-') ||
+      code.startsWith('theme-font-') ||
+      code.startsWith('png-')) {
+    return 'workshop_theme_bad_asset';
+  }
+  if (code == 'archive-theme-count') return 'workshop_theme_no_pack';
+  if (code.startsWith('json-') || code.startsWith('theme-')) return 'workshop_theme_bad_pack';
+  return 'workshop_theme_not_a_zip';
+}
 
 class _WorkshopDownloadHttp implements UpdateHttp {
   _WorkshopDownloadHttp(this.inner, this.url, this.size);
@@ -444,7 +775,11 @@ class _WorkshopDownloadHttp implements UpdateHttp {
   @override
   Future<UpdateHttpResponse> get(Uri requested, {Map<String, String> headers = const {}, Duration timeout = const Duration(seconds: 15)}) async {
     if (requested != url) _fail('workshop_untrusted_origin');
-    final response = await inner.get(requested, headers: headers, timeout: timeout);
+    final response = await inner.get(
+      requested,
+      headers: {...headers, marketClientTelemetryHeader: '1'},
+      timeout: timeout,
+    );
     if (response.status != 200 && response.status != 206 && response.status != 416) {
       failure = await workshopResponseError(response);
       throw failure!;
@@ -474,3 +809,6 @@ class _WorkshopDownloadHttp implements UpdateHttp {
     return UpdateHttpResponse(status: response.status, headers: response.headers, contentLength: response.contentLength, body: bounded);
   }
 }
+
+/// The local id of a companion waiting on the shelf: this, then her key.
+const _shelvedCompanion = 'companion@';

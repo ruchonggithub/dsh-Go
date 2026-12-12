@@ -1,10 +1,9 @@
 // 创意工坊: pets and companions other people made (发现), what came from
 // there onto this phone (已安装), and what this person sent in (我的投稿).
 //
-// A list page with a detail sheet, like the plugin market
-// (docs/design/page-design.md §1 C, §3 插件). Every state it shows comes from
-// lib/state/workshop_*.dart; nothing here decides what may be installed,
-// removed or sent (docs/design/workshop-app.md).
+// A list page with a detail sheet, like the plugin market. Every state it shows
+// comes from lib/state/workshop_*.dart; nothing here decides what may be
+// installed, removed or sent (docs/design/workshop.md).
 
 import 'dart:async';
 
@@ -12,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
+import '../../state/market_stats.dart';
 import '../../state/workshop_catalog_state.dart';
 import '../../state/workshop_dependencies.dart';
 import '../../state/workshop_installed_state.dart';
@@ -22,6 +22,7 @@ import '../theme/app_icons.dart';
 import 'workshop_browse.dart';
 import 'workshop_installed.dart';
 import 'workshop_mine.dart';
+import 'workshop_publish_page.dart';
 import 'workshop_report_sheet.dart';
 
 enum WorkshopTab { browse, installed, mine }
@@ -51,6 +52,7 @@ class _WorkshopScreenState extends ConsumerState<WorkshopScreen> {
       // asks the tab on screen to read again.
       switch (_tab) {
         case WorkshopTab.browse:
+          ref.invalidate(marketStatsProvider);
           await ref.read(workshopCatalogProvider.notifier).refresh();
         case WorkshopTab.installed:
           // The result on screen when the pull began; one that arrives during
@@ -69,11 +71,17 @@ class _WorkshopScreenState extends ConsumerState<WorkshopScreen> {
             ref.read(workshopInstalledProvider.notifier).acknowledgeRemoval();
           }
         case WorkshopTab.mine:
+          ref.invalidate(marketStatsProvider);
           await refreshWorkshopMine(ref);
       }
     } finally {
       if (mounted) setState(() => _refreshing = false);
     }
+  }
+
+  Future<void> _publish() async {
+    final openMine = await WorkshopPublishPage.open(context);
+    if (mounted && openMine == true) setState(() => _tab = WorkshopTab.mine);
   }
 
   void _report(WorkshopEntry entry) => unawaited(showWorkshopReportSheet(context, entry));
@@ -113,11 +121,19 @@ class _WorkshopScreenState extends ConsumerState<WorkshopScreen> {
                 ),
               ),
             ),
-            switch (_tab) {
-              WorkshopTab.browse => WorkshopBrowseSliver(
-                onSubmit: () => setState(() => _tab = WorkshopTab.mine),
-                onReport: _report,
+            if (_tab == WorkshopTab.browse && ref.watch(workshopAvailableProvider))
+              SliverToBoxAdapter(
+                child: Align(
+                  alignment: AlignmentDirectional.centerEnd,
+                  child: TextButton.icon(
+                    icon: const Icon(AppIcons.add),
+                    label: Text(l10n.workshopMinePublish),
+                    onPressed: () => unawaited(_publish()),
+                  ),
+                ),
               ),
+            switch (_tab) {
+              WorkshopTab.browse => WorkshopBrowseSliver(onReport: _report),
               WorkshopTab.installed => WorkshopInstalledSliver(
                 onBrowse: () => setState(() => _tab = WorkshopTab.browse),
               ),

@@ -6,6 +6,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/chat_state.dart';
 import 'package:dsh_app/ui/chat/chat_rows.dart';
 import 'package:dsh_app/ui/chat/render/diff_view.dart';
@@ -64,6 +65,48 @@ void main() {
     expect(fileChangesOf(other), same(fileChangesOf(other)));
     forgetToolSummaries(const {});
     expect(debugToolSummaryCaches, after);
+  });
+
+  test('whole-session changes keep only the latest result, outside the turn cache', () {
+    ToolChatItem edit(String id) => tool(id, 'edit', {'file_path': 'f', 'old_string': id, 'new_string': '$id!'});
+    final a = edit('session-a');
+    final b = edit('session-b');
+    final before = debugToolSummaryCaches.turns;
+    final first = sessionChangesOf([a]);
+    expect(sessionChangesOf([a]), same(first));
+    final both = sessionChangesOf([a, b]);
+    expect(both.single.lastCallId, 'session-b');
+    expect(sessionChangesOf([a]), isNot(same(first)));
+    expect(debugToolSummaryCaches.turns, before);
+    final latest = sessionChangesOf([a, b]);
+    expect(sessionChangesOf([a, b]), same(latest));
+    forgetToolSummaries({b.callId});
+    expect(sessionChangesOf([a, b]), isNot(same(latest)));
+    forgetToolSummaries({a.callId, b.callId});
+  });
+
+  test('long sessions (>200 turns, >600 tools) reuse cached turn changes without LRU thrashing', () {
+    addTearDown(() => AppLocale.use(AppLocale.zhCN));
+    final turns = [
+      for (var t = 0; t < 240; t++)
+        [
+          for (var k = 0; k < 3; k++)
+            tool('long-$t-$k', 'edit', {
+              'file_path': '/root/workspace/f_${t}_$k.dart',
+              'old_string': 'a\nb',
+              'new_string': 'a\nc$t',
+            }),
+        ],
+    ];
+    final firstPass = [for (final turn in turns) fileChangesOf(turn)];
+    // Every turn (including turn 0 evicted from the 200-turn global LRU) hits the per-item cache.
+    for (var t = 0; t < turns.length; t++) {
+      expect(fileChangesOf(turns[t]), same(firstPass[t]), reason: 'turn $t');
+    }
+    // Switching language invalidates the per-item cache cleanly.
+    AppLocale.use(AppLocale.en);
+    expect(fileChangesOf(turns.first), isNot(same(firstPass.first)));
+    forgetToolSummaries({for (final turn in turns) for (final item in turn) item.callId});
   });
 
   group('captured DSH turns', () {
@@ -197,6 +240,26 @@ void main() {
   });
 
   group('edge cases', () {
+    test('整文件新增保留 CRLF、末尾空行和重复读取的行文本', () {
+      final write = tool(
+        'whole-write-eol',
+        'write',
+        {'file_path': 'f', 'content': 'a\r\n\nb\n\n'},
+        meta: {'operation': 'create'},
+      );
+      final file = fileChangesOf([write]).single;
+      expect((file.added, file.removed), (4, 0));
+      expect(file.lines.map((line) => line.text), ['+a\r', '+', '+b', '+']);
+      expect(file.lines.first.text, same(file.lines.first.text));
+      const patch = '--- /dev/null\n+++ b/f\n@@ -0,0 +1,4 @@\n+a\r\n+\n+b\n+\n';
+      expect(file.patch, patch);
+      expect(file.patch, patch);
+
+      // 再算一遍时正文已不在摘要缓存的视图里,要从原始参数取回,后面的修改照样对位。
+      final edit = tool('whole-write-edit', 'edit', {'file_path': 'f', 'old_string': 'b', 'new_string': 'c'});
+      expect(sessionChangesOf([write, edit]).single.patch, '$patch@@ -3,1 +3,1 @@\n-b\n+c\n');
+    });
+
     test('failed, denied and streaming edits are not changes', () {
       final tools = [
         tool('a', 'edit', {

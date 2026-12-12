@@ -6,7 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../l10n/l10n.dart';
-import '../ui/theme/accent.dart';
+import '../themes/accent.dart';
+import '../themes/theme_library.dart';
+import '../themes/theme_pack.dart';
 
 /// 配色从哪来。
 enum AccentSource {
@@ -27,6 +29,7 @@ class AppearanceSettings {
     this.source = AccentSource.preset,
     this.presetId = 'mist',
     this.customColor = defaultCustom,
+    this.themePackId,
     this.loaded = false,
   });
 
@@ -37,25 +40,36 @@ class AppearanceSettings {
 
   /// 自定义色(ARGB),守卫之前的原色。
   final int customColor;
+
+  /// 当前启用的主题包 ID(内置如 `paper` 或已安装如 `user-xxx`);null 表示默认玻璃主题。
+  final String? themePackId;
   final bool loaded;
 
   /// 自定义色的初值:一抹灰调的苔绿(色相 140°),第一次打开时和六套预设
   /// 都不撞。
   static const defaultCustom = 0xFF5F7A55;
 
-  AppearanceSettings copyWith({AccentSource? source, String? presetId, int? customColor, bool? loaded}) =>
-      AppearanceSettings(
-        source: source ?? this.source,
-        presetId: presetId ?? this.presetId,
-        customColor: customColor ?? this.customColor,
-        loaded: loaded ?? this.loaded,
-      );
+  AppearanceSettings copyWith({
+    AccentSource? source,
+    String? presetId,
+    int? customColor,
+    String? themePackId,
+    bool clearThemePack = false,
+    bool? loaded,
+  }) => AppearanceSettings(
+    source: source ?? this.source,
+    presetId: presetId ?? this.presetId,
+    customColor: customColor ?? this.customColor,
+    themePackId: clearThemePack ? null : (themePackId ?? this.themePackId),
+    loaded: loaded ?? this.loaded,
+  );
 }
 
 class AppearanceController extends Notifier<AppearanceSettings> {
   static const _sourceKey = 'appearance.accent_source';
   static const _presetKey = 'appearance.preset';
   static const _customKey = 'appearance.custom_color';
+  static const _themePackKey = 'appearance.theme_pack';
 
   /// 当前配色的浅色主色(ARGB),给原生通知的强调色读
   /// (`DynamicColorPlugin.kt` 的 `ThemeAccent`)。
@@ -77,6 +91,7 @@ class AppearanceController extends Notifier<AppearanceSettings> {
         source: source,
         presetId: AppAccent.preset(prefs.getString(_presetKey)).id,
         customColor: prefs.getInt(_customKey) ?? AppearanceSettings.defaultCustom,
+        themePackId: prefs.getString(_themePackKey),
         loaded: true,
       );
     } catch (_) {
@@ -96,21 +111,39 @@ class AppearanceController extends Notifier<AppearanceSettings> {
     }
   }
 
-  Future<void> selectPreset(String id) => _save(state.copyWith(source: AccentSource.preset, presetId: id), (p) async {
-    await p.setString(_sourceKey, AccentSource.preset.name);
-    await p.setString(_presetKey, id);
-  });
+  Future<void> selectPreset(String id) =>
+      _save(state.copyWith(source: AccentSource.preset, presetId: id, clearThemePack: true), (p) async {
+        await p.setString(_sourceKey, AccentSource.preset.name);
+        await p.setString(_presetKey, id);
+        await p.remove(_themePackKey);
+      });
 
   /// 选中自定义;[color] 给了就同时换颜色(色相条、推荐色)。
   Future<void> selectCustom([int? color]) =>
-      _save(state.copyWith(source: AccentSource.custom, customColor: color), (p) async {
+      _save(state.copyWith(source: AccentSource.custom, customColor: color, clearThemePack: true), (p) async {
         await p.setString(_sourceKey, AccentSource.custom.name);
         if (color != null) await p.setInt(_customKey, color);
+        await p.remove(_themePackKey);
       });
 
   Future<void> selectWallpaper() => _save(
-    state.copyWith(source: AccentSource.wallpaper),
-    (p) => p.setString(_sourceKey, AccentSource.wallpaper.name),
+    state.copyWith(source: AccentSource.wallpaper, clearThemePack: true),
+    (p) async {
+      await p.setString(_sourceKey, AccentSource.wallpaper.name);
+      await p.remove(_themePackKey);
+    },
+  );
+
+  /// 启用或退出主题包(传 null 回到常规玻璃主题)。
+  Future<void> selectThemePack(String? id) => _save(
+    state.copyWith(themePackId: id, clearThemePack: id == null),
+    (p) async {
+      if (id == null || id.isEmpty) {
+        await p.remove(_themePackKey);
+      } else {
+        await p.setString(_themePackKey, id);
+      }
+    },
   );
 
   /// 关掉跟随壁纸:回到上一次的预设。
@@ -149,9 +182,102 @@ final wallpaperAccentProvider = FutureProvider<Color?>((ref) {
   return ref.watch(dynamicColorChannelProvider).wallpaperAccent();
 });
 
+/// 纯内存临时主题预览覆写（严禁持久化到 SharedPreferences 或主题库目录）。
+class ThemePreviewOverride {
+  const ThemePreviewOverride({
+    required this.pack,
+    this.fonts = const {},
+    this.onDispose,
+  });
+
+  final ThemePack pack;
+  final Map<String, String> fonts;
+  final FutureOr<void> Function()? onDispose;
+}
+
+class ThemePreviewOverrideController extends Notifier<ThemePreviewOverride?> {
+  ThemePreviewOverride? _active;
+
+  @override
+  ThemePreviewOverride? build() {
+    ref.onDispose(() {
+      final current = _active;
+      _active = null;
+      if (current?.onDispose case final dispose?) {
+        unawaited(Future.sync(dispose));
+      }
+    });
+    return null;
+  }
+
+  /// 启动零持久化临时预览；若已有前一次预览会话，先自动释放旧会话资源。
+  void startThemePreview({
+    required ThemePack pack,
+    Map<String, String> fonts = const {},
+    FutureOr<void> Function()? onDispose,
+  }) {
+    final previous = _active;
+    final next = ThemePreviewOverride(
+      pack: pack,
+      fonts: Map.unmodifiable(fonts),
+      onDispose: onDispose,
+    );
+    _active = next;
+    state = next;
+    if (previous?.onDispose case final dispose?) {
+      unawaited(Future.sync(dispose));
+    }
+  }
+
+  /// 退出临时预览：立即恢复原主题并释放临时目录与临时字体。
+  void clearThemePreview() {
+    final previous = _active;
+    if (previous == null) return;
+    _active = null;
+    state = null;
+    if (previous.onDispose case final dispose?) {
+      unawaited(Future.sync(dispose));
+    }
+  }
+}
+
+/// 纯内存临时主题预览状态；非空时覆写 [activeThemePackProvider] / [activeThemeFontsProvider]。
+final themePreviewOverrideProvider =
+    NotifierProvider<ThemePreviewOverrideController, ThemePreviewOverride?>(
+      ThemePreviewOverrideController.new,
+    );
+
+/// 当前生效的主题包(临时预览优先；未选择或已卸载时为 null)。
+final activeThemePackProvider = Provider<ThemePack?>((ref) {
+  final preview = ref.watch(themePreviewOverrideProvider);
+  if (preview != null) return preview.pack;
+  final id = ref.watch(appearanceProvider.select((s) => s.themePackId));
+  if (id == null || id.isEmpty) return null;
+  final builtIn = ThemePack.builtInById(id);
+  if (builtIn != null) return builtIn;
+  return ref.watch(themePackByIdProvider(id)).value;
+});
+
+/// 当前生效主题包已动态加载的包内字体族映射(临时预览优先)。
+final activeThemeFontsProvider = Provider<Map<String, String>>((ref) {
+  final preview = ref.watch(themePreviewOverrideProvider);
+  if (preview != null) return preview.fonts;
+  final id = ref.watch(appearanceProvider.select((s) => s.themePackId));
+  if (id == null || id.isEmpty || ThemePack.builtInById(id) != null) return const {};
+  return ref.watch(themeLoadedFontsProvider(id)).value ?? const {};
+});
+
 /// 当前生效的配色。壁纸色还没读到(或读不到)时先用上一次的预设。
+/// 临时预览期间严禁把临时主色写入 SharedPreferences（`appearance.notify_color`）。
 final accentProvider = Provider<AppAccent>((ref) {
+  final previewing = ref.watch(themePreviewOverrideProvider) != null;
   final s = ref.watch(appearanceProvider);
+  final themePack = ref.watch(activeThemePackProvider);
+  if (themePack != null) {
+    final packAccent = AppAccent.fromThemePack(themePack);
+    if (s.loaded && !previewing) unawaited(_publishNotifyColor(packAccent));
+    return packAccent;
+  }
   final preset = AppAccent.preset(s.presetId);
   final accent = switch (s.source) {
     AccentSource.preset => preset,
@@ -161,7 +287,7 @@ final accentProvider = Provider<AppAccent>((ref) {
       null => preset,
     },
   };
-  if (s.loaded) unawaited(_publishNotifyColor(accent));
+  if (s.loaded && !previewing) unawaited(_publishNotifyColor(accent));
   return accent;
 });
 

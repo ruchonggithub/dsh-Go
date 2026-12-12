@@ -21,6 +21,7 @@ import '../common/pressable.dart';
 import '../common/segmented_pill.dart';
 import '../common/sheet_title_bar.dart';
 import '../common/smooth_size.dart';
+import '../common/text_scramble.dart';
 import '../common/read_list_status.dart';
 import '../common/ui_trace.dart';
 import '../onboarding/api_key_page.dart';
@@ -28,11 +29,18 @@ import '../providers/provider_form_page.dart';
 import '../providers/providers_page.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
+import 'composer.dart';
 
-/// 模型名的短写:去掉 "DeepSeek-" 前缀,连字符换空格,首字母大写。
-/// `DeepSeek-V4-Pro` → `V4 Pro`。
+/// 模型名的短写:去掉重复的厂商路径(`deepseek/deepseek-…`)和 "DeepSeek-" 前缀,连字符换空格,
+/// 首字母大写。`DeepSeek-V4-Pro` → `V4 Pro`;`deepseek/deepseek-v4.1-flash` → `V4.1 Flash`。
+/// 别的厂商路径留着:`a/shared` 和 `b/shared` 还分得开。
 String shortModelName(String raw) {
-  final stripped = raw.replaceFirst(RegExp(r'^deepseek[-_ ]?', caseSensitive: false), '');
+  final slash = raw.indexOf('/');
+  final vendor = slash > 0 ? raw.substring(0, slash).toLowerCase() : null;
+  final name = vendor != null && raw.substring(slash + 1).toLowerCase().startsWith(vendor)
+      ? raw.substring(slash + 1)
+      : raw;
+  final stripped = name.replaceFirst(RegExp(r'^deepseek[-_ ]?', caseSensitive: false), '');
   final words = stripped
       .split(RegExp(r'[-_ ]+'))
       .where((w) => w.isNotEmpty)
@@ -76,7 +84,12 @@ class ComposerModelPill extends ConsumerWidget {
     final effective = selection ?? catalog?.defaultSelection;
     final effort = effective?.reasoningEffort;
     final name = modelShortName(effective, catalog);
-    void open() => showModelSheet(context, current: effective, onSelected: onSelected);
+    final label = effort == null ? name : '$name ${effortLabel(effort)}';
+    void open() {
+      Composer.prepareFooterAction(context);
+      showModelSheet(context, current: effective, onSelected: onSelected);
+    }
+
     return Semantics(
       button: true,
       label: [
@@ -85,27 +98,35 @@ class ComposerModelPill extends ConsumerWidget {
       ].join(l10n.viewListSeparator),
       excludeSemantics: true,
       onTap: open,
-      child: InkResponse(
-        key: const ValueKey('composer-model'),
-        onTap: open,
-        highlightShape: BoxShape.rectangle,
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          constraints: const BoxConstraints(minHeight: 36),
-          padding: const EdgeInsets.symmetric(horizontal: 12),
-          decoration: ShapeDecoration(color: colors.onSurface.withValues(alpha: 0.06), shape: const StadiumBorder()),
-          // As wide as its words: the row's free space stays between it and the keys.
-          child: Center(
-            widthFactor: 1,
-            heightFactor: 1,
-            child: Text(
-              effort == null ? name : '$name ${effortLabel(effort)}',
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.labelMedium?.copyWith(
-                fontSize: 12.5,
-                color: colors.onSurface,
-                fontWeight: FontWeight.w400,
+      child: Pressable(
+        behavior: HitTestBehavior.translucent,
+        child: InkResponse(
+          key: const ValueKey('composer-model'),
+          onTap: open,
+          highlightShape: BoxShape.rectangle,
+          borderRadius: AppShape.radiusLg,
+          child: Container(
+            constraints: const BoxConstraints(minHeight: 36),
+            padding: const EdgeInsets.symmetric(horizontal: 12),
+            decoration: ShapeDecoration(color: colors.onSurface.withValues(alpha: 0.06), shape: const StadiumBorder()),
+            // As wide as its words: the row's free space stays between it and the keys.
+            child: Center(
+              widthFactor: 1,
+              heightFactor: 1,
+              child: SmoothSize(
+                duration: AppMotion.of(context, AppMotion.quick),
+                curve: AppMotion.std,
+                alignment: AlignmentDirectional.centerStart,
+                child: TextScramble(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.labelMedium?.copyWith(
+                    fontSize: 12.5,
+                    color: colors.onSurface,
+                    fontWeight: FontWeight.w400,
+                  ),
+                ),
               ),
             ),
           ),
@@ -146,11 +167,79 @@ class ModelChip extends ConsumerWidget {
     final effort = effective?.reasoningEffort;
     final label = modelShortName(effective, catalog);
     final quick = AppMotion.of(context, AppMotion.quick);
+    final scramble = AppMotion.textScramble(context);
     final em = MediaQuery.textScalerOf(context).scale(13);
     final style = theme.textTheme.labelMedium?.copyWith(fontSize: 13);
     void open() => showModelSheet(context, current: effective, onSelected: onSelected);
+    final chipLabel = scramble
+        ? _ChipLabel(
+            gap: 5,
+            minTextWidth: em * 2.5,
+            maxTextWidth: em * 10,
+            children: [
+              if (effort != null)
+                Row(
+                  key: const ValueKey('chip-name-effort'),
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Flexible(
+                      child: TextScramble(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+                    ),
+                    ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: em * 4.5),
+                      child: TextScramble(
+                        ' · ${effortLabel(effort)}',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: style?.copyWith(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
+                      ),
+                    ),
+                  ],
+                ),
+              TextScramble(
+                label,
+                key: const ValueKey('chip-name'),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: style,
+              ),
+            ],
+          )
+        : AnimatedSwitcher(
+            duration: quick,
+            layoutBuilder: (current, previous) =>
+                Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
+            child: _ChipLabel(
+              key: ValueKey('$label\u0000$effort'),
+              gap: 5,
+              // About two letters and an ellipsis; a long name
+              // stops at ten characters' width.
+              minTextWidth: em * 2.5,
+              maxTextWidth: em * 10,
+              children: [
+                if (effort != null)
+                  Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(text: label),
+                        TextSpan(
+                          text: ' · ${effortLabel(effort)}',
+                          style: TextStyle(color: theme.colorScheme.onSurfaceVariant, fontWeight: FontWeight.w400),
+                        ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: style,
+                  ),
+                Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
+              ],
+            ),
+          );
     return GlassSurface(
       tier: GlassTier.chrome,
+      // Built by the screen, not by the header, so it asks for the header's glass itself.
+      style: DshThemeStyle.of(context).headerGlass(theme.colorScheme),
       stadium: true,
       grouped: grouped,
       onTap: open,
@@ -173,42 +262,7 @@ class ModelChip extends ConsumerWidget {
               child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Flexible(
-                    child: AnimatedSwitcher(
-                      duration: quick,
-                      layoutBuilder: (current, previous) =>
-                          Stack(alignment: Alignment.centerLeft, children: [...previous, ?current]),
-                      child: _ChipLabel(
-                        key: ValueKey('$label\u0000$effort'),
-                        gap: 5,
-                        // About two letters and an ellipsis; a long name
-                        // stops at ten characters' width.
-                        minTextWidth: em * 2.5,
-                        maxTextWidth: em * 10,
-                        children: [
-                          if (effort != null)
-                            Text.rich(
-                              TextSpan(
-                                children: [
-                                  TextSpan(text: label),
-                                  TextSpan(
-                                    text: ' · ${effortLabel(effort)}',
-                                    style: TextStyle(
-                                      color: theme.colorScheme.onSurfaceVariant,
-                                      fontWeight: FontWeight.w400,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: style,
-                            ),
-                          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: style),
-                        ],
-                      ),
-                    ),
-                  ),
+                  Flexible(child: chipLabel),
                   Icon(AppIcons.expand, size: _chevron, color: theme.colorScheme.onSurfaceVariant),
                 ],
               ),
@@ -805,6 +859,49 @@ class _ModelGrid extends StatelessWidget {
       selected: selected?.id == model.id && selected?.provider == model.provider,
       onTap: onPick == null ? null : () => onPick!(model),
     );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        // Two columns while every name fits its card in two lines; a longer
+        // one (a channel's own model name, a price tag after it) gets the
+        // whole row, the group in one column.
+        if (!_namesFit(context, (constraints.maxWidth - gap) / 2)) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              for (var i = 0; i < models.length; i++) ...[if (i > 0) const SizedBox(height: gap), card(models[i])],
+            ],
+          );
+        }
+        return _pairs(card);
+      },
+    );
+  }
+
+  /// Every name in two lines on a card [cardWidth] wide.
+  bool _namesFit(BuildContext context, double cardWidth) {
+    final room = cardWidth - 2 * (_ModelCard.padding + _ModelCard.border) - 8 - _CheckMark.size;
+    final painter = TextPainter(
+      maxLines: 2,
+      textDirection: Directionality.of(context),
+      textScaler: MediaQuery.textScalerOf(context),
+    );
+    try {
+      var style = _ModelCard.nameStyle(Theme.of(context));
+      // As [Text] draws it under the system's bold text.
+      if (MediaQuery.boldTextOf(context)) style = style?.merge(const TextStyle(fontWeight: FontWeight.bold));
+      for (final model in models) {
+        painter.text = TextSpan(text: shortModelName(model.name), style: style);
+        painter.layout(maxWidth: room);
+        if (painter.didExceedMaxLines) return false;
+      }
+      return true;
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  Widget _pairs(Widget Function(ModelInfo) card) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
@@ -840,6 +937,10 @@ class _ModelCard extends StatelessWidget {
   final VoidCallback? onTap;
 
   static const radius = BorderRadius.all(Radius.circular(AppShape.lg));
+  static const padding = 16.0;
+  static const border = 1.5;
+
+  static TextStyle? nameStyle(ThemeData theme) => theme.textTheme.titleSmall?.copyWith(height: 1.35);
 
   @override
   Widget build(BuildContext context) {
@@ -866,7 +967,7 @@ class _ModelCard extends StatelessWidget {
           child: AnimatedContainer(
             duration: duration,
             curve: AppMotion.std,
-            padding: const EdgeInsets.all(16),
+            padding: const EdgeInsets.all(padding),
             decoration: ShapeDecoration(
               color: selected
                   ? colors.primary.withValues(alpha: dark ? 0.14 : 0.07)
@@ -877,7 +978,7 @@ class _ModelCard extends StatelessWidget {
                   color: selected
                       ? colors.primary.withValues(alpha: dark ? 0.7 : 0.55)
                       : colors.primary.withValues(alpha: 0),
-                  width: 1.5,
+                  width: border,
                 ),
               ),
             ),
@@ -891,12 +992,7 @@ class _ModelCard extends StatelessWidget {
                     // 390 dp phone, so "GPT 5.6 Terra" at titleMedium's 16 was
                     // cut after the first words.
                     Expanded(
-                      child: Text(
-                        name,
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.titleSmall?.copyWith(height: 1.35),
-                      ),
+                      child: Text(name, maxLines: 2, overflow: TextOverflow.ellipsis, style: nameStyle(theme)),
                     ),
                     const SizedBox(width: 8),
                     _CheckMark(selected: selected),
