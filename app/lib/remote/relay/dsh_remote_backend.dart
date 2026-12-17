@@ -10,6 +10,7 @@ import '../../secrets/secure_storage.dart';
 import '../link_status.dart';
 import '../secret_store.dart';
 import 'relay_backend.dart';
+import 'relay_server_trust.dart';
 import 'network_route.dart';
 
 /// [RelayBackend] over `packages/dsh_remote` (ds-harness-remote by 李国宝:
@@ -38,6 +39,11 @@ class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayP
              secrets: _Secrets(secrets),
              serverUrl: serverUrl,
              accountKey: accountKey,
+             // Trust the self-hosted server's pinned certificate for the DSH
+             // Remote HTTPS API and its WebSockets (dart:io ignores Android's
+             // network_security_config).
+             httpClient: trustedRelayHttpClient,
+             socketConnector: connectTrustedRelaySocket,
              deviceName: switch (Platform.operatingSystem) {
                'ohos' => 'DSH App (HarmonyOS)',
                'ios' => 'DSH App (iOS)',

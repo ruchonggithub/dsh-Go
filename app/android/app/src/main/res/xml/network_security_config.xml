@@ -5,4 +5,15 @@
         <domain includeSubdomains="false">127.0.0.1</domain>
         <domain includeSubdomains="false">localhost</domain>
     </domain-config>
+    <!-- The self-hosted DSH Remote server: trust its self-signed certificate
+         for this host only, keeping the system roots. Dart's own HTTPS client
+         is pinned in app/lib/remote/relay/relay_server_trust.dart. -->
+    <domain-config cleartextTrafficPermitted="false">
+        <domain includeSubdomains="false">app.home.ruchong.icu</domain>
+        <domain includeSubdomains="false">home.ruchong.icu</domain>
+        <trust-anchors>
+            <certificates src="system" />
+            <certificates src="@raw/dsh_local_ca" />
+        </trust-anchors>
+    </domain-config>
 </network-security-config>
