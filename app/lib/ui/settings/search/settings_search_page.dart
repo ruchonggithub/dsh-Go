@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../../../desktop/platform.dart';
 import '../../../l10n/l10n.dart';
 import '../../../performance/performance_state.dart';
 import '../../../state/android_features.dart';
@@ -71,7 +72,13 @@ final recentSearchesProvider = NotifierProvider<RecentSearches, List<String>>(Re
 /// Play pages and individual rows on otherwise-core pages. Keep the rest of
 /// 外观 searchable, including the productivity switch itself.
 const _playHalfPages = <SettingsPageId>{SettingsPageId.pets, SettingsPageId.voiceReading};
-final _playHalfSpots = {Spots.wallpaper.id, Spots.star.id, Spots.community.id};
+final _playHalfSpots = {
+  Spots.wallpaper.id,
+  Spots.star.id,
+  Spots.community.id,
+  Spots.shareConfig.id,
+  Spots.slimMode.id,
+};
 
 /// Why [condition] keeps an entry from showing right now; null when it shows.
 String? unavailableReason(WidgetRef ref, SpotCondition? condition, L10n l10n) {
@@ -101,7 +108,7 @@ class SettingsSearchPage extends ConsumerStatefulWidget {
   /// The few words offered before anything is typed.
   static List<String> suggestions(L10n l10n) => [
     l10n.searchSuggestDark,
-    l10n.searchSuggestBackground,
+    if (!isDesktop) l10n.searchSuggestBackground else l10n.hubSettingsInterface,
     l10n.searchSuggestPermission,
     l10n.searchSuggestTextSize,
   ];
@@ -179,9 +186,11 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
     final l10n = context.l10n;
     final query = _field.text;
     ref.watch(_pluginSpotsProvider); // alive between searches, as before the index
-    final androidFeatures = ref.watch(androidSystemFeaturesProvider);
-    List<SearchHit> search({required bool androidFeatures}) =>
-        ref.watch(_searchIndexProvider((androidFeatures: androidFeatures, locale: l10n.localeName))).search(query);
+    final desktop = isDesktop;
+    final androidFeatures = !desktop && ref.watch(androidSystemFeaturesProvider);
+    List<SearchHit> search({required bool androidFeatures}) => ref
+        .watch(_searchIndexProvider((androidFeatures: androidFeatures, desktop: desktop, locale: l10n.localeName)))
+        .search(query);
     final hits = query.trim().isEmpty ? const <SearchHit>[] : search(androidFeatures: androidFeatures);
     final session = ref.watch(currentSessionProvider);
     return AppPage(
@@ -204,7 +213,10 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
             if (query.trim().isEmpty)
               ..._idle(context)
             else if (hits.isEmpty)
-              _NoResults(query: query.trim(), notHere: !androidFeatures && search(androidFeatures: true).isNotEmpty)
+              _NoResults(
+                query: query.trim(),
+                notHere: !desktop && !androidFeatures && search(androidFeatures: true).isNotEmpty,
+              )
             else ...[
               for (final (title, group) in [
                 (l10n.commonSettings, hits.where((h) => !h.isFeature).toList()),
@@ -268,19 +280,33 @@ class _SettingsSearchPageState extends ConsumerState<SettingsSearchPage> {
   }
 }
 
-typedef _IndexKey = ({bool androidFeatures, String locale});
+typedef _IndexKey = ({bool androidFeatures, bool desktop, String locale});
 
 /// Catalog or language changes rebuild the index; query edits do not.
 /// Older plugin titles use AppLocale.current even when passed a locale.
 final _searchIndexProvider = Provider.autoDispose.family<SettingsSearchIndex, _IndexKey>(
-  (ref, key) => SettingsSearchIndex(
-    spots: [...SettingsIndex.spots, ...ref.watch(_pluginSpotsProvider)],
-    features: ref.watch(featureSectionsProvider),
-    zh: lookupL10n(AppLocale.zhCN),
-    en: lookupL10n(AppLocale.en),
-    androidFeatures: key.androidFeatures,
-    ios: ref.watch(operatingSystemProvider) == 'ios',
-  ),
+  (ref, key) {
+    final entertainment = ref.watch(entertainmentEnabledProvider);
+    final localDsh = ref.watch(localDshEnabledProvider);
+    final spots = [
+      for (final spot in [...SettingsIndex.spots, ...ref.watch(_pluginSpotsProvider)])
+        if ((localDsh || !SettingsIndex.requiresLocalDsh(spot)) &&
+            (entertainment ||
+                (!_playHalfPages.contains(spot.page) &&
+                    !_playHalfPages.contains(spot.opens) &&
+                    !_playHalfSpots.contains(spot.id))))
+          spot,
+    ];
+    return SettingsSearchIndex(
+      spots: spots,
+      features: ref.watch(featureSectionsProvider),
+      zh: lookupL10n(AppLocale.zhCN),
+      en: lookupL10n(AppLocale.en),
+      androidFeatures: key.androidFeatures,
+      ios: !key.desktop && ref.watch(operatingSystemProvider) == 'ios',
+      desktop: key.desktop,
+    );
+  },
 );
 
 /// A plugin's own settings form, found once the host has said it has one,

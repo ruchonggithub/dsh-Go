@@ -7,7 +7,7 @@ import '../update/update_config.dart' show updateMirrorOrigin, updateRepo;
 /// constant kept in sync with `pubspec.yaml` (checked by tooling tests). Release builds can
 /// override it with `--dart-define=DSH_APP_VERSION=1.2.0+7`.
 abstract final class AppInfo {
-  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '1.8.2-1+1');
+  static const version = String.fromEnvironment('DSH_APP_VERSION', defaultValue: '2.0.0-1+1');
 
   /// "1.0.0 (1)" for display.
   static String get displayVersion {
@@ -49,11 +49,12 @@ abstract final class AppInfo {
   static const authorXUrl = 'https://x.com/cccch1mneyyyy';
   static const authorGithubUrl = 'https://github.com/ccch1mneyyy';
 
-  // Upstream's project pages, shown on the official-channels page.
-  static const officialRepoHost = 'github.com';
-  static const officialRepoUrl = 'https://$officialRepoHost/ccch1mneyyy/dsh-go';
-  static const officialWebsiteHost = 'go.dshtui.com';
-  static const officialWebsiteUrl = 'https://$officialWebsiteHost';
+  /// The only official download channels for DSH Go.
+  static const officialRepo = updateRepo;
+  static const officialRepoHost = 'github.com/$officialRepo';
+  static const officialRepoUrl = 'https://github.com/$officialRepo';
+  static const officialWebsiteHost = 'go.chimneys.ai';
+  static const officialWebsiteUrl = updateMirrorOrigin;
 
   static const deepseekPlatform = 'https://platform.deepseek.com/api_keys';
   static const remoteConsole = 'https://dsh.r2049.cn/app';

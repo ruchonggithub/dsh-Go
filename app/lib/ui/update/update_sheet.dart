@@ -5,7 +5,9 @@ import 'package:flutter/services.dart' show FilteringTextInputFormatter;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:url_launcher/url_launcher.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
+import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../state/star_prompt.dart' show starPromptGateProvider, starPromptProvider;
 import '../../state/update_state.dart';
 import '../../update/release.dart' show releaseNotesFor;
@@ -175,6 +177,12 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
 
   @override
   Widget build(BuildContext context) {
+    // The download you watched came through and checked out: ready to install.
+    ref.listen(appUpdateProvider.select((u) => u.task), (prev, next) {
+      if (next == UpdateTaskPhase.ready && (prev == UpdateTaskPhase.downloading || prev == UpdateTaskPhase.verifying)) {
+        Feel.finished();
+      }
+    });
     final l10n = context.l10n;
     final update = ref.watch(appUpdateProvider);
     final theme = Theme.of(context);
@@ -619,7 +627,10 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
     switch (update.task) {
       case UpdateTaskPhase.idle:
         // Public builds also ask for a star here, until the star prompt is answered.
-        final askStar = ref.watch(starPromptGateProvider) && !ref.watch(starPromptProvider).finished;
+        final askStar =
+            ref.watch(entertainmentEnabledProvider) &&
+            ref.watch(starPromptGateProvider) &&
+            !ref.watch(starPromptProvider).finished;
         void star() => unawaited(
           openStarProject(ProviderScope.containerOf(context, listen: false), ScaffoldMessenger.maybeOf(context)),
         );

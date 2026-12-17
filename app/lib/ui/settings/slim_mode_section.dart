@@ -57,7 +57,7 @@ class SlimModeSection extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
-    final slim = ref.watch(slimModeProvider);
+    final slim = ref.watch(slimModePrefsProvider);
     return SettingsSection(
       title: l10n.slimTitle,
       spot: Spots.slimMode,
@@ -72,7 +72,7 @@ class SlimModeSection extends ConsumerWidget {
             subtitle: feature.detail(l10n),
             value: slim.shows(feature),
             onChanged: slim.loaded
-                ? (shown) => unawaited(ref.read(slimModeProvider.notifier).show(feature, shown))
+                ? (shown) => unawaited(ref.read(slimModePrefsProvider.notifier).show(feature, shown))
                 : null,
           ),
       ],

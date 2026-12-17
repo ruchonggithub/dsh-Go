@@ -11,6 +11,8 @@ import '../../runtime/runtime_state.dart';
 import '../../state/account_api.dart' show AccountProfile;
 import '../../state/app_info.dart';
 import '../../state/connection_state.dart';
+import '../../state/device_hub_state.dart';
+import '../../state/computers_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/relay_server_entry.dart';
 import '../account/account_widgets.dart' show AccountAvatar;
@@ -23,6 +25,7 @@ import '../shell/page_frame.dart';
 import '../theme/app_icons.dart';
 import '../theme/theme.dart';
 import '../web/web_view_page.dart';
+import 'devices_page.dart';
 import 'host_key_dialog.dart';
 import 'host_status.dart';
 import 'link_progress.dart';
@@ -159,6 +162,7 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
         const _AccountCard(),
         _ActiveCard(active: active),
         if (signedIn) _RelayHostsSection(onUse: (h) => unawaited(_use(h)), onOffline: _useOffline),
+        const _ComputersSection(),
         SettingsSection(
           title: l10n.remoteSshHosts,
           footer: Text(l10n.remoteSshRequirements),
@@ -218,6 +222,14 @@ class _RemoteScreenState extends ConsumerState<RemoteScreen> {
               spot: Spots.remoteSessionBackup,
               onTap: () => push(const SessionBackupPage()),
             ),
+            if (ref.watch(deviceHubProvider).value != null)
+              SettingsTile(
+                icon: AppIcons.remoteHosts,
+                tinted: false,
+                title: l10n.devicesTitle,
+                subtitle: l10n.devicesEntryHint,
+                onTap: () => push(const DevicesPage()),
+              ),
             SettingsTile(
               icon: AppIcons.webConsole,
               tinted: false,
@@ -260,6 +272,12 @@ class _AccountCardState extends ConsumerState<_AccountCard> {
       for (final e in accounts)
         if (selection == null || e.id != selection.id) e,
     ];
+    // No server chosen yet is the first-run state: the sign-in card still has
+    // to let a self-hosted server be added (this build ships no default).
+    final origin = resolveRelayServer(selection?.origin);
+    final email = accounts.any((entry) => entry.id == selection?.id && entry.provider == 'password')
+        ? selection?.account
+        : null;
     if (user == null) {
       // Known before the stored sign-in has been read.
       final available = ref.watch(relayBackendProvider).available;
@@ -268,9 +286,7 @@ class _AccountCardState extends ConsumerState<_AccountCard> {
         title: 'DSH Remote',
         // The credit's link takes taps in the margin below it, so it carries it.
         margin: available ? RelayCredit.sectionMargin : kSettingsGroupMargin,
-        footer: available
-            ? RelayCredit(server: server.isEmpty || server == 'dsh.r2049.cn' ? null : server)
-            : Text(l10n.remoteUnavailable),
+        footer: RelayCredit(server: server.isEmpty || server == 'dsh.r2049.cn' ? null : server),
         children: [
           if (others.isNotEmpty)
             SettingsTile(
@@ -280,7 +296,13 @@ class _AccountCardState extends ConsumerState<_AccountCard> {
               title: l10n.remoteSignedInAccounts,
               onTap: () => unawaited(showSelfHostedLogin(context)),
             ),
-          _LoginCard(account: account, available: available, loading: async.isLoading && !async.hasValue),
+          _LoginCard(
+            account: account,
+            available: available,
+            loading: async.isLoading && !async.hasValue,
+            origin: origin,
+            email: email,
+          ),
         ],
       );
     }
@@ -586,6 +608,94 @@ class _EdgeIconButton extends StatelessWidget {
   }
 }
 
+/// Computers paired by their DSH Go code (no account, no SSH).
+class _ComputersSection extends ConsumerWidget {
+  const _ComputersSection();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
+    final computers = ref.watch(computersProvider.select((s) => s.computers));
+    final active = ref.watch(activeHostProvider);
+    return SettingsSection(
+      title: l10n.computerSectionTitle,
+      footer: Text(l10n.computerSectionFooter),
+      children: [
+        for (final computer in computers)
+          Builder(
+            builder: (context) {
+              final host = HostRef.computer(computer.id);
+              final view = active == host ? watchHostStatus(ref, host) : null;
+              return SettingsTile(
+                key: ValueKey('computer-${computer.id}'),
+                icon: hostKindIcon(HostKind.computer),
+                tinted: false,
+                title: computer.name,
+                subtitle: computer.addresses.firstOrNull,
+                onTap: () async {
+                  final navigator = Navigator.of(context);
+                  if (await activateHost(context, ref, host) && navigator.mounted) unawaited(navigator.maybePop());
+                },
+                value: view == null ? null : _HostState(view),
+                trailing: _EdgeIconButton(
+                  icon: const Icon(AppIcons.configure, size: 20),
+                  tooltip: l10n.commonEdit,
+                  onPressed: () => unawaited(_editComputer(context, ref, computer)),
+                ),
+              );
+            },
+          ),
+        SettingsTile(
+          icon: AppIcons.qrCode,
+          tinted: false,
+          spot: Spots.pairComputer,
+          title: l10n.computerPairEntry,
+          onTap: () => Navigator.of(context).push(RemotePairingPage.route(computers: true)),
+        ),
+      ],
+    );
+  }
+}
+
+/// Renames a paired computer, or removes it.
+Future<void> _editComputer(BuildContext context, WidgetRef ref, PairedComputer computer) async {
+  final l10n = context.l10n;
+  final name = TextEditingController(text: computer.name);
+  final result = await showAppDialog<String>(
+    context: context,
+    builder: (dialog) => AlertDialog(
+      title: Text(computer.name),
+      content: TextField(
+        controller: name,
+        decoration: InputDecoration(labelText: l10n.computerRename),
+      ),
+      actions: [
+        TextButton(onPressed: () => Navigator.pop(dialog, 'remove'), child: Text(l10n.computerRemove)),
+        TextButton(onPressed: () => Navigator.pop(dialog), child: Text(l10n.commonCancel)),
+        FilledButton(onPressed: () => Navigator.pop(dialog, 'save'), child: Text(l10n.commonSave)),
+      ],
+    ),
+  );
+  final computers = ref.read(computersProvider.notifier);
+  if (result == 'save') {
+    await computers.rename(computer.id, name.text);
+  } else if (result == 'remove' && context.mounted) {
+    final sure = await showAppDialog<bool>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: Text(l10n.computerRemoveTitle(computer.name)),
+        content: Text(l10n.computerRemoveBody),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialog, false), child: Text(l10n.commonCancel)),
+          FilledButton(onPressed: () => Navigator.pop(dialog, true), child: Text(l10n.computerRemove)),
+        ],
+      ),
+    );
+    if (sure == true) await computers.remove(computer.id);
+  }
+  name.dispose();
+}
+
 class _SshRow extends ConsumerWidget {
   const _SshRow({required this.config, required this.active, required this.onTap, required this.onEdit});
 
@@ -685,11 +795,19 @@ List<RelayAuthProvider> _orderedProviders(List<RelayAuthProvider> providers) => 
 ];
 
 class _LoginCard extends ConsumerWidget {
-  const _LoginCard({required this.account, required this.available, required this.loading});
+  const _LoginCard({
+    required this.account,
+    required this.available,
+    required this.loading,
+    required this.origin,
+    required this.email,
+  });
 
   final RelayAccountState account;
   final bool available;
   final bool loading;
+  final String? origin;
+  final String? email;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -739,35 +857,45 @@ class _LoginCard extends ConsumerWidget {
           ],
           if (account.loggingIn)
             _Waiting(url: account.loginUrl, onCancel: notifier.cancelLogin)
-          else if (account.providers.isEmpty)
-            // No provider list (a Server too old to list them, or unreachable):
-            // one generic browser sign-in.
-            FilledButton.icon(
-              onPressed: available && !loading ? () => unawaited(notifier.login()) : null,
-              icon: const Icon(AppIcons.openExternal, size: 18),
-              label: Text(available ? l10n.remoteBrowserSignIn : l10n.remoteComingSoon),
-            )
-          else
-            ..._signInButtons(context, account, notifier, enabled: available && !loading),
+          else if (available && email == null) ...[
+            if (account.providers.isEmpty)
+              // No provider list (a Server too old to list them, or unreachable):
+              // one generic browser sign-in.
+              FilledButton.icon(
+                onPressed: loading ? null : () => unawaited(notifier.login()),
+                icon: const Icon(AppIcons.openExternal, size: 18),
+                label: Text(l10n.remoteBrowserSignIn),
+              )
+            else
+              ..._signInButtons(context, account, notifier, enabled: !loading),
+          ],
           if (account.error case final e?) ...[
             const SizedBox(height: 10),
             Text(e, style: theme.textTheme.bodySmall?.copyWith(color: colors.danger)),
           ],
-          if (available)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: Center(
-                child: TextButton(
-                  style: TextButton.styleFrom(
-                    foregroundColor: colors.textTertiary,
-                    minimumSize: const Size(0, 36),
-                    textStyle: theme.textTheme.labelMedium,
-                  ),
-                  onPressed: account.loggingIn ? null : () => showSelfHostedLogin(context),
-                  child: Text(l10n.remoteSelfHostedEmailSignIn),
-                ),
+          // Always available: this build ships no default server, so adding one
+          // by address is how DSH Remote is reached at all.
+          if (!account.loggingIn) ...[
+            FilledButton.tonalIcon(
+              icon: Icon(email == null ? AppIcons.add : AppIcons.lock, size: 18),
+              onPressed: () => showSelfHostedLogin(
+                context,
+                initialServer: origin,
+                initialEmail: email,
+                addServer: origin == null,
+              ),
+              label: Text(
+                email != null
+                    ? l10n.remoteSignInAgain
+                    : (origin == null ? l10n.remoteAddServer : l10n.remoteSelfHostedEmailSignIn),
               ),
             ),
+            if (origin != null)
+              TextButton(
+                onPressed: () => showSelfHostedLogin(context, addServer: true),
+                child: Text(l10n.remoteAddServer),
+              ),
+          ],
         ],
       ),
     );

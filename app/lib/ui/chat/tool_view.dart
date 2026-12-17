@@ -9,6 +9,7 @@ import 'dsh_ui/dsh_ui_plugin.dart';
 import '../../state/sessions_state.dart' show localWorkspaceDir;
 import 'render/code_block.dart' show languageForPath;
 import 'render/diff_view.dart';
+import 'widgets/peer_message.dart' show peerName;
 
 /// 插件工具的原生卡片(结果 meta 里的 `dsh-go/view`,见
 /// `docs/design/native-plugins-views.md` §8):null = 没有;
@@ -87,6 +88,11 @@ List<QuestionReply> _parseQuestionReplies(ToolChatItem item) {
 bool hasToolCard(ToolChatItem item) =>
     toolCardParse(item) is DshUiParsed || toolMedia(item) != null || toolQuestionReplies(item).isNotEmpty;
 
+/// A call to another agent on this host; one that waits for the person's yes is
+/// an ordinary row, because its approval hangs there.
+bool isPeerTool(ToolChatItem item) =>
+    item.name.startsWith('peers') && item.name != 'peers_work' && item.pendingApproval == null;
+
 /// 带原生卡片的工具调用,卡片画在哪(`ToolCallRow.card`)。
 enum ToolCardPlacement {
   /// 工具行里:卡片默认展开,参数和结果收在卡片下的「详情」里。
@@ -103,6 +109,11 @@ enum ToolCardPlacement {
 /// 模型随后带 `danger-full-access` 重试并触发审批。这次失败不是用户的错,
 /// 工具行要把它显示成中性的"需要授权",而不是红色错误。
 const _sandboxUnavailableMarker = 'no sandbox backend is usable';
+
+// DSH 0.3 keeps what grep / glob found when ripgrep could not read part of the
+// tree, and ends the result with this note; the presentation meta does not
+// carry the flag, so the text is the only signal.
+const _partialSearchMarker = '(Incomplete result: ripgrep reported an error for part of this search';
 
 /// 一次工具调用的展示视图:动词、摘要、命令、diff、read 窗口……
 ///
@@ -196,6 +207,22 @@ class ToolView {
       ((item.resultText.contains(_sandboxUnavailableMarker)) ||
           (item.failure?.reason?.contains(_sandboxUnavailableMarker) ?? false));
 
+  /// grep / glob 成功了,但有些地方读不了,结果不全(见 [_partialSearchMarker])。
+  late final bool searchIncomplete =
+      (name == 'grep' || name == 'glob') &&
+      item.status == ToolStatus.succeeded &&
+      item.resultText.contains(_partialSearchMarker);
+
+  /// The result as shown: an incomplete search without the engine's English
+  /// note for the model (the row says it in the person's words), keeping
+  /// ripgrep's own lines about what it could not read.
+  String get shownResultText {
+    if (!searchIncomplete) return item.resultText;
+    final at = item.resultText.indexOf(_partialSearchMarker);
+    final end = item.resultText.indexOf(')', at);
+    return (item.resultText.substring(0, at) + (end < 0 ? '' : item.resultText.substring(end + 1))).trimRight();
+  }
+
   /// 工具行的动词("运行"、"读取"……)。
   String get verb {
     if (name == 'str_replace_editor') {
@@ -205,9 +232,37 @@ class ToolView {
         _ => appL10n.commonEdit,
       };
     }
+    if (name == 'peers_send') {
+      if (arg('cancel') != null) return appL10n.peersWithdraw;
+      if (arg('reply_to') != null) return appL10n.peersReply;
+      final to = arg('to');
+      if (to != null) {
+        final who = peerName(to);
+        return args?['expect_reply'] == false ? appL10n.peersTell(who) : appL10n.peersAsk(who);
+      }
+    }
+    if (name == 'peers_work') {
+      return switch (args ?? const {}) {
+        {'title': String _} => appL10n.peersWorkOpen,
+        {'done': _} => appL10n.peersWorkDone,
+        {'ask': _} => appL10n.peersWorkAsk,
+        {'drop': _} => appL10n.peersWorkDrop,
+        {'take': _} => appL10n.peersWorkTake,
+        {'add': _} => appL10n.peersWorkAdd,
+        {'step': _} => appL10n.peersWorkStep,
+        _ => appL10n.peersWorkLook,
+      };
+    }
     if (name.isEmpty) return appL10n.activityToolCall;
     return ToolGlyphs.labelFor(name);
   }
+
+  /// Another agent this call is about, as an address or a name.
+  String? get peer => switch (name) {
+    'peers_send' => arg('to'),
+    'peers_read' => arg('from'),
+    _ => null,
+  };
 
   /// read / write / edit / str_replace_editor:详情里只列路径,不摊开参数。
   bool get isFileTool => const {'read', 'write', 'edit', 'str_replace_editor', 'read_image'}.contains(name);
@@ -267,6 +322,7 @@ class ToolView {
       final normalized = prefix.trimRight().replaceAll(_whitespace, ' ');
       return truncated ? '$normalized…' : normalized;
     }
+
     switch (name) {
       case 'bash' || 'pwsh':
         return oneLine(arg('command') ?? arg('description') ?? '');
@@ -307,6 +363,19 @@ class ToolView {
         return oneLine(arg('description') ?? arg('prompt') ?? '');
       case 'skill':
         return arg('name') ?? arg('skill') ?? '';
+      case 'peers_send':
+        return oneLine(arg('message') ?? '');
+      case 'peers_read':
+        return arg('from') == null ? '' : peerName(arg('from')!);
+      case 'peers' || 'peers_wait':
+        return '';
+      case 'peers_work':
+        final titles = switch (args?['add']) {
+          final List<Object?> list => [for (final task in list.whereType<Map<Object?, Object?>>()) ?task['title']],
+          {'title': final Object title} => [title],
+          _ => const <Object>[],
+        };
+        return headlineOf(arg('title') ?? arg('done') ?? arg('ask') ?? arg('drop') ?? titles.join(' · '));
     }
     for (final key in const [
       'command',

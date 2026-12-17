@@ -11,6 +11,7 @@
 // The tavern keeps the whole-screen veil ([CompanionLogLayout.page]).
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math' show max, min, pi;
 import 'dart:ui' show ImageFilter;
 
@@ -30,6 +31,7 @@ import '../chat/render/math_syntax.dart' show normalizeMath;
 import '../chat/tool_view.dart';
 import '../chat/widgets/artifact_card.dart' show ArtifactCard;
 import '../chat/widgets/tool_images.dart' show ToolImages;
+import '../common/edge_fade.dart';
 import '../common/expand_reveal.dart';
 import '../common/pressable.dart';
 import '../theme/app_icons.dart';
@@ -39,6 +41,7 @@ import '../theme/semantic_colors.dart';
 import '../theme/surfaces.dart';
 import '../theme/typography.dart';
 import 'companion_chrome.dart';
+import 'companion_hive_card.dart';
 
 /// Her colour in the log: the pink of her bond pearls.
 const companionLogHerTone = Color(0xFFFF9DB5);
@@ -104,6 +107,18 @@ class CompanionLogEntry {
       screen = false,
       tool = null;
 
+  /// A room in the hive she opened for the person; [text] is its id.
+  const CompanionLogEntry.room(this.text)
+    : speaker = CompanionLogSpeaker.room,
+      code = false,
+      who = null,
+      tone = null,
+      messageId = null,
+      at = null,
+      screen = false,
+      tool = null,
+      files = null;
+
   final CompanionLogSpeaker speaker;
   final String text;
 
@@ -153,7 +168,7 @@ class CompanionLogEntry {
   String toString() => '${speaker.name}: $text';
 }
 
-enum CompanionLogSpeaker { her, you, narration, files }
+enum CompanionLogSpeaker { her, you, narration, files, room }
 
 /// How the log sits: the tavern's whole-screen veil, or her room's drawer at
 /// half or full height.
@@ -239,6 +254,12 @@ List<CompanionLogEntry> companionLogFromChat(
       final time = a.$2.at!.compareTo(b.$2.at!);
       return time == 0 ? a.$1.compareTo(b.$1) : time;
     });
+  final rooms = <CompanionLogEntry>[];
+  void takeRooms() {
+    out.addAll(rooms);
+    rooms.clear();
+  }
+
   var aside = 0;
   // Files of turns before the earliest one fetched wait for that turn.
   var file = 0;
@@ -261,8 +282,18 @@ List<CompanionLogEntry> companionLogFromChat(
       out.add(asides[aside++].$2);
     }
     final kept = _read[item] ??= [?_entryOf(item, emotions, actions)];
-    out.addAll(kept);
+    for (final entry in kept) {
+      if (entry.speaker == CompanionLogSpeaker.room) {
+        rooms.add(entry);
+        continue;
+      }
+      // A room stands under what she says of it, in the turn it was opened in.
+      if (entry.speaker == CompanionLogSpeaker.you) takeRooms();
+      out.add(entry);
+      if (entry.speaker == CompanionLogSpeaker.her) takeRooms();
+    }
   }
+  takeRooms();
   // Files of the last fetched turn follow its messages.
   for (final group in artifacts.skip(file)) {
     out.add(CompanionLogEntry.files(group));
@@ -297,6 +328,8 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
       return said.isEmpty ? null : CompanionLogEntry.you(dshUiReplyChip(said) ?? said, at: time);
     case AssistantChatItem(:final id, :final text, :final streaming, :final time, :final screenLine):
       return _her(text, emotions, actions, streaming: streaming, messageId: id, at: time, screen: screenLine);
+    case ToolChatItem(name: 'companion_hive_start', :final resultText) when _roomOf(resultText) != null:
+      return CompanionLogEntry.room(_roomOf(resultText)!);
     case ToolChatItem():
       final view = ToolView.of(item);
       final subject = view.summary.trim();
@@ -307,6 +340,18 @@ CompanionLogEntry? _entryOf(ChatItem item, Map<String, String> emotions, Map<Str
       );
     default:
       return null;
+  }
+}
+
+/// The room `hive_start` opened (companion_hive_tools.dart); null while it runs or when it failed.
+String? _roomOf(String result) {
+  try {
+    return switch (jsonDecode(result)) {
+      {'ok': true, 'room': final String room} => room,
+      _ => null,
+    };
+  } on FormatException {
+    return null;
   }
 }
 
@@ -685,7 +730,13 @@ class _CompanionLogState extends State<CompanionLog> {
     };
   }
 
-  Widget _list(BuildContext context, {required EdgeInsets padding, required bool fold, required bool stamps}) {
+  Widget _list(
+    BuildContext context, {
+    required EdgeInsets padding,
+    required bool fold,
+    required bool stamps,
+    Color? topFadeColor,
+  }) {
     final l10n = context.l10n;
     final theme = Theme.of(context);
     final colors = DshColors.of(context);
@@ -719,37 +770,66 @@ class _CompanionLogState extends State<CompanionLog> {
       );
     }
     final rows = _rowsOf(entries, fold: fold, stamps: stamps);
+    final listView = ListView.builder(
+      controller: _scroll,
+      reverse: true,
+      padding: padding,
+      itemCount: rows.length + (older ? 1 : 0),
+      itemBuilder: (context, index) {
+        if (index == rows.length) {
+          if (byTap && !widget.loadingOlder) {
+            return Center(
+              child: TextButton(onPressed: _retry, child: Text(l10n.companionLogOlder)),
+            );
+          }
+          return const Padding(
+            padding: EdgeInsets.symmetric(vertical: 16),
+            child: Center(child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))),
+          );
+        }
+        return _row(rows[rows.length - 1 - index]);
+      },
+    );
+    // Opaque half/full panels get a zero-saveLayer top gradient veil; the
+    // translucent page veil keeps dstIn ShaderMask so the backdrop stays clean.
+    final Widget faded = topFadeColor != null
+        ? Stack(
+            fit: StackFit.expand,
+            children: [
+              listView,
+              IgnorePointer(
+                child: Align(
+                  alignment: Alignment.topCenter,
+                  child: FractionallySizedBox(
+                    heightFactor: 0.06,
+                    widthFactor: 1,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [topFadeColor, topFadeColor.withValues(alpha: 0)],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          )
+        : ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (rect) => const LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              stops: [0, 0.06, 1],
+              colors: [Color(0x00FFFFFF), Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
+            ).createShader(rect),
+            child: listView,
+          );
     return NotificationListener<ScrollNotification>(
       onNotification: older && !narrowed ? _onScroll : null,
-      child: ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (rect) => const LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: [0, 0.06, 1],
-          colors: [Color(0x00FFFFFF), Color(0xFFFFFFFF), Color(0xFFFFFFFF)],
-        ).createShader(rect),
-        child: ListView.builder(
-          controller: _scroll,
-          reverse: true,
-          padding: padding,
-          itemCount: rows.length + (older ? 1 : 0),
-          itemBuilder: (context, index) {
-            if (index == rows.length) {
-              if (byTap && !widget.loadingOlder) {
-                return Center(
-                  child: TextButton(onPressed: _retry, child: Text(l10n.companionLogOlder)),
-                );
-              }
-              return const Padding(
-                padding: EdgeInsets.symmetric(vertical: 16),
-                child: Center(child: SizedBox.square(dimension: 18, child: CircularProgressIndicator(strokeWidth: 2))),
-              );
-            }
-            return _row(rows[rows.length - 1 - index]);
-          },
-        ),
-      ),
+      child: faded,
     );
   }
 
@@ -965,6 +1045,7 @@ class _CompanionLogState extends State<CompanionLog> {
                         padding: EdgeInsets.fromLTRB(18, 6, 18, widget.bottomInset + 14),
                         fold: true,
                         stamps: false,
+                        topFadeColor: Color.lerp(topColor, bottomColor, 0.12)!.withValues(alpha: 1),
                       ),
                     ),
                   ],
@@ -1213,6 +1294,9 @@ class _CompanionLogState extends State<CompanionLog> {
                       padding: EdgeInsets.fromLTRB(24, 12, 24, widget.bottomInset + 12),
                       fold: true,
                       stamps: true,
+                      topFadeColor: Color.lerp(surfaces.backdropTop, surfaces.backdropBottom, 0.2)!.withValues(
+                        alpha: 1,
+                      ),
                     ),
                   ),
                 ],
@@ -1257,21 +1341,23 @@ class _CompanionLogState extends State<CompanionLog> {
 
   Widget _filters(BuildContext context) {
     final l10n = context.l10n;
-    return ListView(
-      key: const ValueKey('filters'),
-      scrollDirection: Axis.horizontal,
-      padding: const EdgeInsets.symmetric(horizontal: 20),
-      children: [
-        for (final (filter, label) in [
-          (CompanionLogFilter.all, l10n.companionLogFilterAll),
-          (CompanionLogFilter.media, l10n.companionLogFilterMedia),
-          (CompanionLogFilter.screen, l10n.companionLogFilterScreen),
-        ])
-          Padding(
-            padding: const EdgeInsets.only(right: 8),
-            child: _Chip(label: label, selected: _filter == filter, onTap: () => setState(() => _filter = filter)),
-          ),
-      ],
+    return HorizontalEdgeFade(
+      child: ListView(
+        key: const ValueKey('filters'),
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 20),
+        children: [
+          for (final (filter, label) in [
+            (CompanionLogFilter.all, l10n.companionLogFilterAll),
+            (CompanionLogFilter.media, l10n.companionLogFilterMedia),
+            (CompanionLogFilter.screen, l10n.companionLogFilterScreen),
+          ])
+            Padding(
+              padding: const EdgeInsets.only(right: 8),
+              child: _Chip(label: label, selected: _filter == filter, onTap: () => setState(() => _filter = filter)),
+            ),
+        ],
+      ),
     );
   }
 
@@ -1736,6 +1822,17 @@ class _LogLine extends StatelessWidget {
                   ],
                 )
               : ArtifactCard(sessionId: id, group: entry.files!),
+        );
+      case CompanionLogSpeaker.room:
+        return Padding(
+          padding: EdgeInsets.only(top: first ? 0 : 8),
+          child: Align(
+            alignment: AlignmentDirectional.centerStart,
+            child: ConstrainedBox(
+              constraints: BoxConstraints(maxWidth: MediaQuery.sizeOf(context).width * 0.88),
+              child: CompanionHiveCard(room: entry.text),
+            ),
+          ),
         );
       case CompanionLogSpeaker.her || CompanionLogSpeaker.you:
         break;

@@ -14,6 +14,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../companion/companion_residency.dart';
 import '../companion/social/social_models.dart' show companionSocialProvider;
+import 'entertainment_state.dart';
 import 'app_mode_state.dart';
 
 /// What 精简模式 can put away, in the order it lists them.
@@ -124,4 +125,20 @@ class SlimModeController extends Notifier<SlimModeState> {
   }
 }
 
-final slimModeProvider = NotifierProvider<SlimModeController, SlimModeState>(SlimModeController.new);
+/// The stored slim choices, and the notifier that changes them.
+///
+/// Screens read [slimModeProvider], which also applies 生产力模式.
+final slimModePrefsProvider = NotifierProvider<SlimModeController, SlimModeState>(SlimModeController.new);
+
+/// The parts of the app that are offered: the person's slim choices with
+/// 生产力模式 putting the entertainment half away on top of them.
+///
+/// Every [SlimFeature] belongs to the entertainment half, so with productivity
+/// mode on they all count as put away however the stored choice reads. Keeping
+/// this here means a feature upstream later adds to [SlimFeature] is hidden by
+/// that switch too, with no separate gate to remember.
+final slimModeProvider = Provider<SlimModeState>((ref) {
+  final slim = ref.watch(slimModePrefsProvider);
+  if (ref.watch(entertainmentEnabledProvider)) return slim;
+  return SlimModeState(hidden: {...slim.hidden, ...SlimFeature.values}, loaded: slim.loaded);
+});

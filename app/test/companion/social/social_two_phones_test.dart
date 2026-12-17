@@ -3003,7 +3003,7 @@ void main() {
         final model = _ResumableVisitModel(hidden);
         guest.visitModel = DiplomaticRunner(model.call, () => 'zh');
         guest.restart();
-        final slim = guest.container.read(slimModeProvider.notifier);
+        final slim = guest.container.read(slimModePrefsProvider.notifier);
         await slim.ready;
         final actions = guest.actions;
         await actions.sync();
@@ -3152,7 +3152,7 @@ void main() {
     // A cold controller has no earlier dialogue task that could expire the
     // visit before this deliberately held first inbox read begins.
     guest.restart();
-    final slim = guest.container.read(slimModeProvider.notifier);
+    final slim = guest.container.read(slimModePrefsProvider.notifier);
     await slim.ready;
     final actions = guest.actions;
     final polling = actions.sync();
@@ -3203,7 +3203,7 @@ void main() {
         phone.dispose();
         SharedPreferences.setMockInitialValues({});
       });
-      final slim = phone.container.read(slimModeProvider.notifier);
+      final slim = phone.container.read(slimModePrefsProvider.notifier);
       final actions = phone.actions;
       var finished = false;
       final polling = actions.sync().then((_) => finished = true);
@@ -3233,7 +3233,7 @@ void main() {
 
   test('an idle paired room restores its saved state after being put away and shown again', () async {
     await pair();
-    final slim = guest.container.read(slimModeProvider.notifier);
+    final slim = guest.container.read(slimModePrefsProvider.notifier);
     await slim.ready;
     final actions = guest.actions;
     final room = guest.container.listen(companionSocialProvider.select((state) => state.visitFailure), (_, _) {});
@@ -3266,7 +3266,7 @@ void main() {
   test('showing the room resumes a visit after a hidden sync finishes without another manual poll', () async {
     const watchdog = Duration(seconds: 10);
     final (guestRunner, hostRunner) = await enableRealVisitMemory();
-    final slim = guest.container.read(slimModeProvider.notifier);
+    final slim = guest.container.read(slimModePrefsProvider.notifier);
     await slim.ready;
     final actions = guest.actions;
     final room = guest.container.listen(companionSocialProvider.select((state) => state.visitFailure), (_, _) {});
@@ -3346,7 +3346,7 @@ void main() {
 
   test('showing her again syncs a room that stayed open while she was put away', () async {
     await pair();
-    final slim = guest.container.read(slimModeProvider.notifier);
+    final slim = guest.container.read(slimModePrefsProvider.notifier);
     await slim.ready;
     final room = guest.container.listen(companionSocialProvider.select((state) => state.ready), (_, _) {});
     addTearDown(room.close);
@@ -5029,7 +5029,7 @@ void main() {
 
   test('hiding stays after an in-flight card update when the room is rebuilt', () async {
     const watchdog = Duration(seconds: 5);
-    final slim = guest.container.read(slimModeProvider.notifier);
+    final slim = guest.container.read(slimModePrefsProvider.notifier);
     await slim.ready;
     final actions = guest.actions;
     final room = guest.container.listen(companionSocialProvider, (_, _) {});

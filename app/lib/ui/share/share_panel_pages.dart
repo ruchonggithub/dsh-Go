@@ -12,6 +12,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
@@ -21,6 +22,7 @@ import '../common/app_sheet.dart';
 import '../common/list_page_row.dart';
 import '../common/segmented_pill.dart';
 import '../common/sheet_navigator.dart';
+import '../../state/entertainment_state.dart';
 import '../replay/conversation_out.dart';
 import '../replay/replay_page.dart' show openConversationReplay;
 import '../session/workspace_files.dart' show formatBytes;
@@ -34,7 +36,7 @@ import 'share_panel.dart';
 import 'share_picker.dart';
 
 /// The first page: scope, what it includes, the card, then the ways out.
-class SharePanelHome extends StatelessWidget {
+class SharePanelHome extends ConsumerWidget {
   const SharePanelHome({super.key});
 
   void _pick(BuildContext context, SharePanelModel model) {
@@ -58,7 +60,7 @@ class SharePanelHome extends StatelessWidget {
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final model = SharePanelScope.of(context);
     final conversation = model.conversation != null;
@@ -118,6 +120,7 @@ class SharePanelHome extends StatelessWidget {
             label: l10n.viewShareLink,
             onTap: ready ? () => _open(context, (_) => const ShareLinkPage()) : null,
           ),
+        if (ref.watch(entertainmentEnabledProvider))
         ShareAction(
           key: const ValueKey('share-to-image'),
           icon: AppIcons.shareImage,

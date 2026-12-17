@@ -120,11 +120,15 @@ class AppearancePage extends ConsumerWidget {
           footer: Text(l10n.launchFooter),
           children: [SpotAnchor(spot: Spots.launchScreen, child: const LaunchScreenSection())],
         ),
-        SettingsSection(
-          title: l10n.wallpaperTitle,
-          footer: Text(WallpaperImport.videosHere ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
-          children: [SpotAnchor(spot: Spots.wallpaper, child: const WallpaperSection())],
-        ),
+        // 生产力模式 on hides the wallpaper picker: a personal backdrop is
+        // decoration, not work. The accent row above stays, since that is how
+        // the palette is chosen.
+        if (ref.watch(entertainmentEnabledProvider))
+          SettingsSection(
+            title: l10n.wallpaperTitle,
+            footer: Text(WallpaperImport.videosHere ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
+            children: [SpotAnchor(spot: Spots.wallpaper, child: const WallpaperSection())],
+          ),
         if (includeThemePacks)
           SettingsSection(
             title: AppLocale.isEnglish ? 'Theme Packs & Workshop' : '主题包与创意工坊',

@@ -39,13 +39,21 @@ final companionAlwaysOnOwnerProvider = Provider<CompanionAlwaysOnOwner>((ref) {
   });
   ref.listen(petOverlayProvider, (previous, value) {
     // A paused Android window remains attached when the screen is off or locked.
-    if (ref.read(operatingSystemProvider) == 'android' && value.interactive == false) {
-      owner._hush();
-    } else if (previous?.showing == true && !value.showing && !owner._onPhone) {
+    if (ref.read(operatingSystemProvider) == 'android') {
+      owner.screen.setInteractive(value.interactive);
+      if (value.interactive == false) {
+        owner._hush();
+        return;
+      }
+    }
+    if (previous?.showing == true && !value.showing && !owner._onPhone) {
       // Her phone work hides her floating self; what she says meanwhile goes on.
       owner._hush();
     }
   });
+  if (ref.read(operatingSystemProvider) == 'android') {
+    owner.screen.setInteractive(ref.read(petOverlayProvider).interactive);
+  }
   ref.listen(companionNameProvider, (_, value) => owner._rename(value));
   ref.onDispose(owner.close);
   scheduleMicrotask(() {
@@ -589,7 +597,8 @@ class _ResidentUi
         CompanionInitiativeRoom,
         CompanionAgentAmbientUi,
         CompanionAgentNotificationUi,
-        CompanionAgentNoticeUi {
+        CompanionAgentNoticeUi,
+        CompanionTellingUi {
   _ResidentUi(this.owner);
   final CompanionAlwaysOnOwner owner;
   @override
@@ -607,6 +616,23 @@ class _ResidentUi
   @override
   Future<bool> deliverFollowup({required String id, required String text}) =>
       owner.channel.deliver(epoch: owner._status.epoch, name: owner._name, text: text, id: id);
+  @override
+  bool get canTell =>
+      owner.active &&
+      !owner.agent.running &&
+      owner._voices.isEmpty &&
+      owner._voicePreparations.isEmpty &&
+      (presentationAvailable || owner._status.notificationAvailable);
+  @override
+  Future<bool> tell(CompanionTelling telling) async {
+    final (:id, :text, note: _, :emotion) = telling;
+    if (presentationAvailable && await presentLine(id: 'hive:$id', text: text, emotion: emotion, speak: true)) return true;
+    try {
+      return await deliverFollowup(id: 'hive:$id', text: text);
+    } on PlatformException {
+      return false;
+    }
+  }
   @override
   Future<bool> deliverNotice({required String id, required String text, required int noticeEpoch}) => owner.channel
       .deliver(epoch: owner._status.epoch, name: owner._name, text: text, id: id, noticeEpoch: noticeEpoch);

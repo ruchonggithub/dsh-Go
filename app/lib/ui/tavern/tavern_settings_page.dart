@@ -445,7 +445,17 @@ List<Widget> tavernSettingsGroups(BuildContext context, WidgetRef ref) {
       ),
     ],
   );
-  return [model, generating, const TavernToolPolicyGroup(), display, messages, safety, data, you, startupGroup];
+  return [
+    model,
+    generating,
+    const TavernToolPolicyGroup(),
+    display,
+    messages,
+    safety,
+    data,
+    you,
+    if (showEntertainment) startupGroup,
+  ];
 }
 
 /// What the room goes to, part by part.

@@ -43,7 +43,7 @@ class AboutPage extends ConsumerWidget {
     return AppPage.list(
       title: l10n.hubAbout,
       children: [
-        const StargazerPlaqueCard(),
+        if (ref.watch(entertainmentEnabledProvider)) const StargazerPlaqueCard(),
         SettingsSection(
           children: [
             SettingsTile(
@@ -94,7 +94,7 @@ class AboutPage extends ConsumerWidget {
         SettingsSection(
           title: l10n.hubAboutAcknowledgements,
           children: [
-            const _AuthorKnockTile(),
+            if (ref.watch(entertainmentEnabledProvider)) const _AuthorKnockTile(),
             _authorLink(
               context,
               ref,

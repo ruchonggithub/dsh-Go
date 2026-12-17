@@ -163,10 +163,13 @@ class ModeSheet extends ConsumerWidget {
                       ),
                     ],
                   ),
-                  SheetGroup(
-                    margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
-                    children: [
-                      SettingsSegmentTile<AppMode>(
+                  // One mode (or none) leaves nothing to pick: a one-segment
+                  // control would trip the pill's assert.
+                  if (modes.length > 1)
+                    SheetGroup(
+                      margin: const EdgeInsets.fromLTRB(SheetTitleBar.inset, 0, SheetTitleBar.inset, 12),
+                      children: [
+                        SettingsSegmentTile<AppMode>(
                         key: const ValueKey('mode-startup'),
                         title: l10n.modeStartup,
                         tinted: false,
@@ -253,7 +256,9 @@ class _ModeLaunchState extends ConsumerState<ModeLaunch> {
     if (launched) return widget.child;
     // 精简模式 too, so nothing put away shows for a frame.
     final slim = ref.watch(slimModeProvider);
-    if (!mode.loaded || !slim.loaded) return const AppBackdrop(child: SizedBox.expand());
+    if (!mode.loaded || !entertainment.loaded || !slim.loaded) {
+      return const AppBackdrop(child: SizedBox.expand());
+    }
     // A mode put away opens 工作 instead (the choice stays for when it is back).
     final startup = slim.showsMode(mode.startup) ? mode.startup : AppMode.work;
     if (startup == AppMode.work) {

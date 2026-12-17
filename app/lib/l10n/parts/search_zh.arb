@@ -63,6 +63,7 @@
   "searchKwPetQuiet": "安静,宠物安静",
   "searchKwPetOutside": "悬浮窗,桌面宠物,宠物悬浮",
   "searchKwPetDisplayWhen": "宠物显示,显示时机",
+  "searchKwPetFade": "变淡,渐隐,透明,一直清晰",
   "searchKwPetOverlayShows": "悬浮伙伴,小屋里的她,像素宠物,Live2D",
   "searchKwPetOverlayFraming": "取景,全身,半身",
   "searchKwWorkshop": "工坊,下载宠物,下载伙伴,分享宠物,投稿",
@@ -97,6 +98,7 @@
   "searchKwCommandTimeout": "超时,命令超时,时间限制",
   "searchKwWebSearchKey": "搜索 Key,联网 Key",
   "searchKwChatLogUpload": "隐私,日志,上传日志,对话日志",
+  "searchKwPairComputer": "电脑,扫码,配对,桌面端,局域网",
   "searchKwAddSshHost": "SSH,添加主机,连接电脑",
   "searchKwRemoteAutoConnect": "自动连接,启动时连接",
   "searchKwPermissionCurrent": "本对话都允许,这个对话,当前权限",
@@ -132,5 +134,6 @@
   "searchKwEntertainment": "娱乐,娱乐内容,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享,关闭娱乐",
   "searchKwProductivity": "生产力,生产力模式,专注,工作,隐藏娱乐,关闭娱乐,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享"
   "searchNeedsSlimShown": "已在精简模式里收起",
-  "searchKwSlimMode": "精简,简洁,收起,隐藏,功能太多,臃肿,伙伴,小屋,酒馆,桌宠,宠物,鲸屿,社区,论坛"
+  "searchKwSlimMode": "精简,简洁,收起,隐藏,功能太多,臃肿,伙伴,小屋,酒馆,桌宠,宠物,鲸屿,社区,论坛",
+  "searchKwAgents": "Agent,Claude,Codex,Antigravity,agy,外部 Agent,登录 Agent,权限模式,跳过权限"
 }

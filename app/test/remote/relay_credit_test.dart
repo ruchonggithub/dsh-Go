@@ -2,6 +2,7 @@
 // github.com/liguobao/ds-harness-remote; its tap area reaches 48dp tall into
 // the empty space around the line and stays clear of every control near it.
 
+import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/remote/relay/relay_backend.dart';
 import 'package:dsh_app/remote/secret_store.dart';
 import 'package:dsh_app/runtime/runtime_state.dart';
@@ -183,7 +184,8 @@ void main() {
     final relayCard = tester.getRect(card('登录 DSH Remote'));
     // One button per sign-in provider; the lowest one sits nearest the credit line.
     final signIn = tester.getRect(find.byWidgetPredicate((w) => w is FilledButton).last);
-    final selfHosted = tester.getRect(find.widgetWithText(TextButton, '自建服务器 · 邮箱登录'));
+    // This fork ships no default server, so the self-hosted entry reads 添加服务器.
+    final selfHosted = tester.getRect(find.widgetWithText(FilledButton, appL10n.remoteAddServer));
     final sshTitle = tester.getRect(find.text('SSH 主机'));
     final sshCard = tester.getRect(card('添加 SSH 主机'));
     final line = lineRect(tester);
@@ -227,7 +229,7 @@ void main() {
     final line = lineRect(tester);
     // Card → 8 → the line → the section margin (24) → the next section's title.
     expect(line.top - tester.getRect(card('登录 DSH Remote')).bottom, closeTo(8, 0.01));
-    expect(tester.getRect(find.text('SSH 主机')).top - line.bottom, closeTo(24, 0.01));
+    expect(tester.getRect(find.text('电脑')).top - line.bottom, closeTo(24, 0.01));
   });
 
   testWidgets('signing in still opens the sign-in page, not the project', (tester) async {

@@ -3,7 +3,10 @@ import 'package:flutter_test/flutter_test.dart';
 
 import 'package:dsh_app/l10n/l10n.dart';
 import 'package:dsh_app/state/hosts_state.dart';
+import 'package:dsh_app/ui/remote/relay_login_sheet.dart';
 import 'package:dsh_app/ui/remote/remote_screen.dart';
+
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../shell/golden_harness.dart';
 import 'support/fake_relay.dart';
@@ -75,6 +78,23 @@ void main() {
 
       expect(find.text(appL10n.remoteSignOut), findsOneWidget);
       expect(find.byTooltip(appL10n.remoteRefreshHosts), findsOneWidget);
+    });
+  });
+
+  group('reaching DSH Remote with no server chosen', () {
+    testWidgets('the sign-in card still offers adding a server', (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      usePhoneSurface(tester);
+      await tester.pumpWidget(
+        goldenApp(home: const RemoteScreen(), brightness: Brightness.light),
+      );
+      await tester.pump(const Duration(milliseconds: 200));
+
+      final add = find.text(appL10n.remoteAddServer);
+      expect(add, findsWidgets);
+      await tester.tap(add.first);
+      await tester.pump(const Duration(milliseconds: 200));
+      expect(find.byType(SelfHostedLoginSheet), findsOneWidget);
     });
   });
 

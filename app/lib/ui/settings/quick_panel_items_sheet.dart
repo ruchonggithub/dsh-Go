@@ -6,6 +6,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/quick_panel_state.dart';
 import '../../state/settings_state.dart' show localDshEnabledProvider;
@@ -45,6 +46,7 @@ class _QuickPanelItemsSheetState extends ConsumerState<QuickPanelItemsSheet> {
   }
 
   void _move(List<DrawerDestination> visible, int from, int to) {
+    Feel.tick();
     setState(() {
       // Rearrange the visible rows and leave the hidden shortcut in place.
       final moved = visible.removeAt(from);
@@ -132,6 +134,7 @@ class _QuickPanelItemsSheetState extends ConsumerState<QuickPanelItemsSheet> {
                         ),
                         child: child,
                       ),
+                      onReorderStart: (_) => Feel.press(),
                       onReorderItem: (from, to) => _move(visible, from, to),
                       itemBuilder: (context, i) => row(visible[i], i),
                     ),

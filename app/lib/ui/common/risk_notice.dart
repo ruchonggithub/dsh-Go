@@ -33,6 +33,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/ask_ai.dart';
 import '../../state/risk_notice_store.dart';
@@ -147,6 +148,15 @@ abstract final class RiskNotices {
     body: appL10n.riskAllowForChatBody,
     action: appL10n.riskAllowForChatAction,
     ask: AskAiTopic.allowForChat,
+  );
+
+  /// Hive ask's 本房间放行 `[name]`: this room member only, reversible from member permissions.
+  static RiskNotice allowForRoom(String name) => RiskNotice(
+    id: 'hive.allow-for-room',
+    level: RiskLevel.medium,
+    title: appL10n.riskAllowForRoomTitle(name),
+    body: appL10n.riskAllowForRoomBody(name),
+    action: appL10n.riskAllowForRoomAction(name),
   );
 
   /// 不打扰模式 › Root and 自动恢复无障碍's 申请 root 授权: the root manager's
@@ -317,7 +327,10 @@ class SilenceToggle extends StatelessWidget {
           child: InkWell(
             key: const ValueKey('risk-silence'),
             borderRadius: AppShape.radiusSm,
-            onTap: () => onChanged(!value),
+            onTap: () {
+              Feel.toggle(!value);
+              onChanged(!value);
+            },
             child: Padding(
               padding: const EdgeInsetsDirectional.only(end: 10),
               child: Row(
@@ -325,7 +338,7 @@ class SilenceToggle extends StatelessWidget {
                 children: [
                   Checkbox(
                     value: value,
-                    onChanged: (v) => onChanged(v ?? false),
+                    onChanged: feelCheck((v) => onChanged(v ?? false)),
                     materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
                     visualDensity: VisualDensity.compact,
                   ),

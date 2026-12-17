@@ -4,7 +4,6 @@
 //   flutter test test/settings/quick_panel_settings_test.dart
 
 import 'package:dsh_app/state/quick_panel_state.dart';
-import 'package:dsh_app/state/settings_state.dart';
 import 'package:dsh_app/ui/settings/interface_page.dart';
 import 'package:dsh_app/ui/settings/quick_panel_items_sheet.dart';
 import 'package:dsh_app/ui/shell/sessions_drawer.dart' show DrawerDestination;

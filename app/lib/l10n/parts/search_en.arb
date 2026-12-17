@@ -63,6 +63,7 @@
   "searchKwPetQuiet": "quiet,pet quiet",
   "searchKwPetOutside": "overlay,floating pet,outside app",
   "searchKwPetDisplayWhen": "pet display,when to show",
+  "searchKwPetFade": "fade,dim,transparent,always visible",
   "searchKwPetOverlayShows": "floating companion,room companion,pixel pet,live2d",
   "searchKwPetOverlayFraming": "framing,full body,half body",
   "searchKwWorkshop": "workshop,download pets,download companions,share pets,submit",
@@ -97,6 +98,7 @@
   "searchKwCommandTimeout": "timeout,time limit",
   "searchKwWebSearchKey": "search key,web search key",
   "searchKwChatLogUpload": "privacy,logs,upload logs,telemetry",
+  "searchKwPairComputer": "computer,desktop,scan,pair,qr,lan",
   "searchKwAddSshHost": "ssh,add host,connect computer",
   "searchKwRemoteAutoConnect": "auto connect,on launch",
   "searchKwPermissionCurrent": "allow for this chat,this chat",
@@ -132,5 +134,6 @@
   "searchKwEntertainment": "entertainment,fun,tavern,companion,pets,ds bot,community,forum,sharing,hide entertainment",
   "searchKwProductivity": "productivity,productivity mode,focus,work mode,hide entertainment,entertainment,tavern,companion,pets,ds bot,community,forum,sharing"
   "searchNeedsSlimShown": "Put away in Simple mode",
-  "searchKwSlimMode": "simple,simplify,hide,declutter,too many features,bloat,companion,room,tavern,pet,whale island,community,forum"
+  "searchKwSlimMode": "simple,simplify,hide,declutter,too many features,bloat,companion,room,tavern,pet,whale island,community,forum",
+  "searchKwAgents": "agents,Claude,Codex,Antigravity,agy,external agent,agent sign-in,permission mode"
 }
