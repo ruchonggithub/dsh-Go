@@ -15,7 +15,6 @@ import '../../l10n/l10n.dart';
 import '../../state/android_features.dart';
 import '../../state/app_mode_state.dart';
 import '../../state/engine_settings_state.dart';
-import '../../state/entertainment_state.dart';
 import '../../state/quick_panel_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/slim_mode_state.dart';
@@ -59,17 +58,15 @@ class InterfacePage extends ConsumerWidget {
     final quickPanel = ref.watch(visibleQuickPanelProvider);
     final startup = ref.watch(appModeProvider.select((s) => s.startup));
     final modes = ref.watch(slimModeProvider.select((s) => s.modes));
-    // Every SlimFeature is part of the entertainment half.
-    final showEntertainment = ref.watch(entertainmentEnabledProvider);
     final os = ref.watch(operatingSystemProvider);
     final desktop = isDesktop;
     final sounds = os != 'ohos';
     return AppPage.list(
       title: l10n.hubSettingsInterface,
       children: [
-        if (showEntertainment) const SlimModeSection(),
+        const SlimModeSection(),
         // Nothing to choose with 伙伴 and 酒馆 both put away.
-        if (showEntertainment && modes.length > 1)
+        if (modes.length > 1)
           SettingsSection(
             title: l10n.modeSheetTitle,
             children: [

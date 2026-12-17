@@ -12,7 +12,6 @@ import '../../desktop/platform.dart';
 import '../../l10n/l10n.dart';
 import '../../state/credential_recovery.dart';
 import '../../state/engine_settings_state.dart';
-import '../../state/entertainment_state.dart';
 import '../engine_settings/namespace_copy.dart';
 import '../phone/phone_control_screen.dart';
 import '../engine_settings/schema_form.dart';
@@ -39,8 +38,7 @@ class PrivacyPage extends ConsumerWidget {
           title: l10n.hubPrivacySharing,
           children: [
             const HostedLinksSettingsTile(icon: false),
-            if (ref.watch(entertainmentEnabledProvider))
-              SettingsTile(spot: Spots.shareConfig, onTap: () => unawaited(showShareProfileSheet(context))),
+            SettingsTile(spot: Spots.shareConfig, onTap: () => unawaited(showShareProfileSheet(context))),
           ],
         ),
         if (ref.watch(credentialsUnreadableProvider).value ?? false)

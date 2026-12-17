@@ -37,7 +37,7 @@ final companionSocialProvider = NotifierProvider<CompanionSocialController, Comp
 /// (精简模式) the porch waits until it is back.
 Future<void> resumeExistingSocial(WidgetRef ref) async {
   try {
-    await ref.read(slimModePrefsProvider.notifier).ready;
+    await ref.read(slimModeProvider.notifier).ready;
     if (!ref.context.mounted || !ref.read(slimModeProvider).shows(SlimFeature.companion)) return;
     final storage = ref.read(socialIdentityStoreProvider);
     final identity = await storage.read(socialIdentityKey);

@@ -20,7 +20,6 @@ import '../../state/adaptive_layout_state.dart';
 import '../../state/settings_state.dart' show localDshEnabledProvider;
 import '../../state/android_features.dart';
 import '../../state/drawer_view_state.dart' show drawerSelectionProvider;
-import '../../state/entertainment_state.dart';
 import '../../state/hive_state.dart' show hiveAcrossBridgeProvider;
 import '../../state/quick_panel_state.dart';
 import '../../state/agent_backend_state.dart';
@@ -305,10 +304,7 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     };
   }
 
-  List<Widget> _backgroundHosts() {
-    // Entertainment off: hosts that only serve the entertainment half are not mounted.
-    final showEntertainment = ref.watch(entertainmentEnabledProvider);
-    return [
+  List<Widget> _backgroundHosts() => [
     // Notifications: routes taps, raises the in-app banner (draws nothing here).
     ChatAlertHost(onReveal: _revealChat),
     // Background running cut off by the phone, or on HarmonyOS suspended with the app:
@@ -329,23 +325,22 @@ class _HomeShellState extends ConsumerState<HomeShell> with TickerProviderStateM
     // The voice model chosen during setup: download, resume, ready / failed notices (draws nothing).
     const VoiceModelHost(),
     // 公测版: once in a while, an invitation to star the project (draws nothing).
-    if (showEntertainment) StarPromptHost(drawer: _drawer, quickPanel: _quickPanel),
+    StarPromptHost(drawer: _drawer, quickPanel: _quickPanel),
     // App links / shared files: routes them to their feature (draws nothing).
     const LinkHost(),
     // Pairing links for the companion's neighbors: asks before pairing (draws nothing).
-    if (showEntertainment) const SocialInviteHost(),
+    const SocialInviteHost(),
     // Share codes (分享码): registers its links and files with the router.
     const ShareCodeHost(),
     // Character cards opened with the app: into 酒馆.
-    if (showEntertainment) const TavernIntakeHost(),
+    const TavernIntakeHost(),
     // Share sheet, launcher shortcuts, the tile: into the chat (draws nothing).
     SystemEntryHost(onReveal: _revealChat),
     // Forum links (sign-in return, topics): registers them with the router.
-    if (showEntertainment) const ForumLinkHost(),
+    const ForumLinkHost(),
     // DS Bot: keeps its feed and notifications alive with the shell.
-    if (showEntertainment) const BotAlertsHost(),
-    ];
-  }
+    const BotAlertsHost(),
+  ];
 
   @override
   Widget build(BuildContext context) {

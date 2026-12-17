@@ -9507,10 +9507,6 @@
   "hubQuickPanelSwipeHint": "在对话里从右向左滑。代码块、表格这些能横向滚动的内容不受影响。",
   "hubQuickPanelItems": "显示的入口",
   "hubQuickPanelItemsNone": "没有选择，左滑不会打开",
-  "settingsEntertainment": "娱乐内容",
-  "settingsEntertainmentHint": "关闭后隐藏所有娱乐入口",
-  "settingsProductivity": "生产力模式",
-  "settingsProductivityHint": "开启后隐藏娱乐入口，只留工作",
   "easterEggKnockHint": "再敲 {remaining} 下",
   "@easterEggKnockHint": {
     "placeholders": {
@@ -15579,8 +15575,6 @@
   "searchKwPluginsMarket": "插件市场,安装插件,市场,获取插件",
   "searchKwUsageStats": "统计,使用统计,匿名,隐私,数据,改进,遥测,分析",
   "searchKwQuickPanel": "左滑,快捷入口,手势,滑动,目录,自定义目录,快捷,常用入口",
-  "searchKwEntertainment": "娱乐,娱乐内容,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享,关闭娱乐",
-  "searchKwProductivity": "生产力,生产力模式,专注,工作,隐藏娱乐,关闭娱乐,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享",
   "searchNeedsSlimShown": "已在精简模式里收起",
   "searchKwSlimMode": "精简,简洁,收起,隐藏,功能太多,臃肿,伙伴,小屋,酒馆,桌宠,宠物,鲸屿,社区,论坛",
   "searchKwAgents": "Agent,Claude,Codex,Antigravity,agy,外部 Agent,登录 Agent,权限模式,跳过权限",

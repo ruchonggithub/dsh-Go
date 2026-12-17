@@ -73,7 +73,7 @@ void main() {
     for (final tile in tester.widgetList<SettingsTile>(find.byType(SettingsTile))) {
       final title = tile.title ?? tile.spot!.title(appL10n);
       final row = find.ancestor(of: find.text(title), matching: find.byType(ConstrainedBox)).first;
-      // A row with a subtitle is two lines (娱乐内容 has one); the rest are one.
+      // A row with a subtitle is two lines; the rest are one.
       expect(
         tester.getSize(row).height,
         tile.subtitle == null ? SettingsMetrics.rowHeight : SettingsMetrics.rowHeightTwoLine,

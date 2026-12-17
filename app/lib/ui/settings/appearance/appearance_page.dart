@@ -15,7 +15,6 @@ import '../../../feel/feel.dart';
 import '../../../l10n/l10n.dart';
 import '../../../state/android_features.dart';
 import '../../../state/appearance_state.dart';
-import '../../../state/entertainment_state.dart';
 import '../../../state/settings_state.dart';
 import '../../../ui_config/ui_config.dart';
 import '../../../wallpaper/wallpaper_import.dart';
@@ -120,15 +119,11 @@ class AppearancePage extends ConsumerWidget {
           footer: Text(l10n.launchFooter),
           children: [SpotAnchor(spot: Spots.launchScreen, child: const LaunchScreenSection())],
         ),
-        // 生产力模式 on hides the wallpaper picker: a personal backdrop is
-        // decoration, not work. The accent row above stays, since that is how
-        // the palette is chosen.
-        if (ref.watch(entertainmentEnabledProvider))
-          SettingsSection(
-            title: l10n.wallpaperTitle,
-            footer: Text(WallpaperImport.videosHere ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
-            children: [SpotAnchor(spot: Spots.wallpaper, child: const WallpaperSection())],
-          ),
+        SettingsSection(
+          title: l10n.wallpaperTitle,
+          footer: Text(WallpaperImport.videosHere ? l10n.wallpaperFooterMedia : l10n.wallpaperFooter),
+          children: [SpotAnchor(spot: Spots.wallpaper, child: const WallpaperSection())],
+        ),
         if (includeThemePacks)
           SettingsSection(
             title: AppLocale.isEnglish ? 'Theme Packs & Workshop' : '主题包与创意工坊',

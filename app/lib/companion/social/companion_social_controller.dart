@@ -231,7 +231,7 @@ class RealCompanionSocialController extends CompanionSocialController {
   Future<T?> _local<T>(Future<T> Function() action, {int? epoch}) => _inGeneration(() async {
     try {
       _checkLive(epoch);
-      await ref.read(slimModePrefsProvider.notifier).ready;
+      await ref.read(slimModeProvider.notifier).ready;
       _checkLive(epoch);
       await _ready();
       _checkLive(epoch);

@@ -123,7 +123,7 @@ void main() {
         expect(find.text('1.0.2 (42)'), findsOneWidget);
         expect(find.byKey(const ValueKey('settings-star')), findsOneWidget);
 
-        final authorHeading = find.text(english ? 'Original author of DSH Go' : 'DSH Go 原作者');
+        final authorHeading = find.text(english ? 'Acknowledgements' : '鸣谢');
         await scrollIntoView(tester, authorHeading);
         expect(authorHeading, findsOneWidget);
         expect(find.text('ccch1mneyyy'), findsOneWidget);
@@ -154,7 +154,7 @@ void main() {
     }
   }
 
-  testWidgets('the repository link opens the fork even in productivity mode', (tester) async {
+  testWidgets('the repository link opens the fork', (tester) async {
     await pump(tester);
     expect(find.text('ruchonggithub/dsh-Go'), findsOneWidget);
     await tap(tester, 'about-project-repository');
@@ -171,8 +171,7 @@ void main() {
     expect(store.writes, isEmpty);
   });
 
-  testWidgets('the separate project star opens the repository when productivity mode is off', (tester) async {
-    SharedPreferences.setMockInitialValues({'productivity.enabled': false});
+  testWidgets('the separate project star still opens the repository', (tester) async {
     await pump(tester);
     await tap(tester, 'settings-star');
     expect(opened.map((uri) => uri.toString()), ['https://github.com/ccch1mneyyy/dsh-go']);

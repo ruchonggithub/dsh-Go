@@ -11,7 +11,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../plugins/native/native_icons.dart';
 import '../../plugins/native/native_state.dart';
-import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../plugins/seams/seams.dart';
 import '../../state/android_features.dart';
 import '../../state/plugins_state.dart';
@@ -67,7 +66,6 @@ class FeatureItem {
     this.web,
     this.needsSession = false,
     this.webInSession = false,
-    this.entertainment = false,
   }) : _localizedTitle = null,
        _localizedSummary = null,
        assert(native != null || action != null || web != null);
@@ -83,7 +81,6 @@ class FeatureItem {
     this.web,
     this.needsSession = false,
     this.webInSession = false,
-    this.entertainment = false,
   }) : _title = '',
        _summary = '',
        _localizedTitle = title,
@@ -122,12 +119,6 @@ class FeatureItem {
 
   /// The web page belongs to the open conversation: open it there first.
   final bool webInSession;
-
-  /// This entry is play, not work: hidden while 设置 › 娱乐内容 is off.
-  ///
-  /// The rule is a property of the item rather than a condition at each call
-  /// site, so a new entertainment entry cannot be added and forgotten.
-  final bool entertainment;
 
   /// The app has its own page or flow for it.
   bool get hasNative => native != null || action != null;
@@ -341,17 +332,8 @@ final featureSections = <FeatureSection>[
     ),
   ]),
   FeatureSection.localized((l10n) => l10n.catalogCommunitySharingSection, [
-    // The forum and the community page that fronts it are always in the
-    // catalog and gated by 设置 › 娱乐内容 like the rest of the play half. They
-    // are listed here unconditionally so that `dshgo://open/forum` still
-    // resolves to a page — the resolver returns null when the switch is off,
-    // which is the existing "link cannot be opened" path, rather than an id
-    // nobody recognises. Whether the forum's server may be talked to is a
-    // separate question, answered by the build-time flags in
-    // `links/removed_links.dart`.
     FeatureItem.localized(
       id: 'forum',
-      entertainment: true,
       title: (l10n) => l10n.catalogForum,
       summary: (l10n) => l10n.catalogForumSummary,
       icon: AppIcons.forum,
@@ -359,7 +341,6 @@ final featureSections = <FeatureSection>[
     ),
     FeatureItem.localized(
       id: 'community',
-      entertainment: true,
       title: (l10n) => l10n.catalogCommunity,
       summary: (l10n) => l10n.catalogCommunitySummary,
       icon: AppIcons.community,
@@ -368,7 +349,6 @@ final featureSections = <FeatureSection>[
     ),
     FeatureItem.localized(
       id: 'ds-bot',
-      entertainment: true,
       title: (_) => 'DS Bot',
       summary: (l10n) => l10n.catalogBotSummary,
       icon: AppIcons.bot,
@@ -376,7 +356,6 @@ final featureSections = <FeatureSection>[
     ),
     FeatureItem.localized(
       id: 'share-profile',
-      entertainment: true,
       title: (l10n) => l10n.catalogShareProfile,
       summary: (l10n) => l10n.catalogShareProfileSummary,
       icon: AppIcons.shareConfig,
@@ -505,12 +484,11 @@ final featureSectionsProvider = Provider.autoDispose<List<FeatureSection>>((ref)
   final base = ref.watch(androidSystemFeaturesProvider) ? featureSections : _sectionsWithoutAndroid;
   final community = ref.watch(slimModeProvider.select((s) => s.shows(SlimFeature.community)));
   final sections = community ? base : _withoutCommunity(base);
-  final entertainment = ref.watch(entertainmentEnabledProvider);
   final plan = ref.watch(seatPlanProvider(const SeatRequest(slot: Slots.main, placement: SeatPlacement.page)));
   final items = plan.visible;
-  if (items.isEmpty && entertainment) return sections;
-  final bundles = items.isEmpty ? null : ref.watch(installedPluginsProvider.select((s) => s.value));
-  final inventory = items.isEmpty ? null : ref.watch(seatInventoryProvider);
+  if (items.isEmpty) return sections;
+  final bundles = ref.watch(installedPluginsProvider.select((s) => s.value));
+  final inventory = ref.watch(seatInventoryProvider);
   final panels = [
     for (final item in items)
       pluginPanelFeature(
@@ -521,24 +499,17 @@ final featureSectionsProvider = Provider.autoDispose<List<FeatureSection>>((ref)
         owner: item.mode == SeatMode.native ? ref.watch(nativePluginTitleProvider(item.occupant.package)) : null,
       ),
   ];
-  final out = <FeatureSection>[];
-  for (final section in sections) {
-    final showPanels = panels.isNotEmpty && section.items.any((item) => item.id == 'plugins');
-    final hideEntries = !entertainment && section.items.any((item) => item.entertainment);
-    if (!showPanels && !hideEntries) {
-      out.add(section);
-      continue;
-    }
-    final kept = [
-      for (final item in section.items)
-        if (entertainment || !item.entertainment) item,
-      if (showPanels) ...panels,
-    ];
-    if (kept.isNotEmpty) {
-      out.add(FeatureSection.localized(section.titleIn, kept, note: section.note, id: section.id));
-    }
-  }
-  return out;
+  return [
+    for (final section in sections)
+      section.items.any((item) => item.id == 'plugins')
+          ? FeatureSection.localized(
+              (l10n) => l10n.catalogPlugins,
+              [...section.items, ...panels],
+              note: section.note,
+              id: section.id,
+            )
+          : section,
+  ];
 });
 
 /// One plugin panel as an entry: its native or island page, or DSH Web (the

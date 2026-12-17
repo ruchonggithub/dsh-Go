@@ -15860,18 +15860,6 @@ class L10nEn extends L10n {
   String get hubQuickPanelItemsNone => 'Nothing chosen: a left swipe won\'t open it';
 
   @override
-  String get settingsEntertainment => 'Entertainment';
-
-  @override
-  String get settingsEntertainmentHint => 'Off hides every play entry';
-
-  @override
-  String get settingsProductivity => 'Productivity mode';
-
-  @override
-  String get settingsProductivityHint => 'On hides the play entries and leaves the work half';
-
-  @override
   String easterEggKnockHint(int remaining) {
     String _temp0 = intl.Intl.pluralLogic(
       remaining,
@@ -26702,14 +26690,6 @@ class L10nEn extends L10n {
 
   @override
   String get searchKwQuickPanel => 'swipe,left swipe,shortcuts,gesture,quick panel,quick access';
-
-  @override
-  String get searchKwEntertainment =>
-      'entertainment,fun,tavern,companion,pets,ds bot,community,forum,sharing,hide entertainment';
-
-  @override
-  String get searchKwProductivity =>
-      'productivity,productivity mode,focus,work mode,hide entertainment,entertainment,tavern,companion,pets,ds bot,community,forum,sharing';
 
   @override
   String get searchNeedsSlimShown => 'Put away in Simple mode';

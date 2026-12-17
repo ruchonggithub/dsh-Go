@@ -921,18 +921,6 @@ abstract final class Spots {
     keywords: (l) => l.searchKwWallpaper,
   );
 
-  /// 外观 › 生产力模式: the one switch over the app's play half. It hides the
-  /// entertainment entries rather than removing them, and it is stored inverted,
-  /// so the name says what a person turns on.
-  static final productivity = SettingSpot(
-    'productivity',
-    page: SettingsPageId.hub,
-    title: (l) => l.settingsProductivity,
-    group: _look,
-    keywords: (l) => l.searchKwProductivity,
-    link: 'productivity',
-  );
-
   static final localDsh = SettingSpot(
     'local-dsh',
     page: SettingsPageId.hub,
@@ -1434,7 +1422,6 @@ final _rows = <SettingSpot>[
   Spots.iconShortcut,
   Spots.launchScreen,
   Spots.wallpaper,
-  Spots.productivity,
   Spots.localDsh,
   Spots.petSize,
   Spots.petQuiet,

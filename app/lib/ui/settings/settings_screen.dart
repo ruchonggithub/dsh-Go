@@ -16,7 +16,6 @@ import '../../state/ask_ai.dart' show askAiAvailableProvider;
 import '../../state/balance_state.dart';
 import '../../state/connection_state.dart';
 import '../../state/easter_egg_state.dart';
-import '../../state/entertainment_state.dart';
 import '../../state/engine_settings_state.dart';
 import '../../state/features_state.dart';
 import '../../state/hosts_state.dart';
@@ -179,7 +178,7 @@ class SettingsScreen extends ConsumerWidget {
                 ),
         ),
         const SettingsOverview(),
-        if (ref.watch(entertainmentEnabledProvider) && slim.shows(SlimFeature.whaleIsland))
+        if (slim.shows(SlimFeature.whaleIsland))
           const WhaleIslandSettingsBanner(),
         if (hasHost)
           SettingsSection(
@@ -277,17 +276,6 @@ class SettingsScreen extends ConsumerWidget {
           title: l10n.hubSettingsAppearance,
           children: [
             const AppearanceEntryTile(tint: SettingsHues.appearance),
-            // 生产力模式 lives here, not inside 主题: it decides what the app
-            // offers, and burying it one page down made it look missing.
-            SettingsSwitchTile(
-              key: const ValueKey('settings-productivity'),
-              icon: AppIcons.theme,
-              tint: SettingsHues.appearance,
-              spot: Spots.productivity,
-              subtitle: l10n.settingsProductivityHint,
-              value: ref.watch(productivityModeProvider),
-              onChanged: (v) => unawaited(ref.read(entertainmentProvider.notifier).setProductivity(v)),
-            ),
             const ChatTextSizeTile(tint: SettingsHues.appearance),
             SettingsSwitchTile(
               icon: AppIcons.foldTurns,
@@ -296,7 +284,7 @@ class SettingsScreen extends ConsumerWidget {
               value: settings.foldCompletedTurns,
               onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
             ),
-            if (ref.watch(entertainmentEnabledProvider) && slim.shows(SlimFeature.pets))
+            if (slim.shows(SlimFeature.pets))
               const PetEntryTile(tint: SettingsHues.appearance),
           ],
         ),
@@ -403,7 +391,7 @@ class SettingsScreen extends ConsumerWidget {
                 value: Text(l10n.askAiTooltip),
                 onTap: () => unawaited(askAi(context, AskAiTopic.overview)),
               ),
-            if (ref.watch(entertainmentEnabledProvider) && slim.shows(SlimFeature.community))
+            if (slim.shows(SlimFeature.community))
               SettingsTile(
                 icon: AppIcons.community,
                 tint: SettingsHues.help,
@@ -422,8 +410,7 @@ class SettingsScreen extends ConsumerWidget {
               spot: SettingsIndex.entry(SettingsPageId.about),
               value: newVersion
                   ? UpdateBadge(l10n.hubAboutNewVersion)
-                  : ref.watch(entertainmentEnabledProvider) &&
-                        ref.watch(easterEggProvider.select((s) => s.isStargazer))
+                  : ref.watch(easterEggProvider.select((s) => s.isStargazer))
                   ? StargazerHubPill(version: update.current.name)
                   : Text(update.current.name, style: AppType.tabular(Theme.of(context).textTheme.bodyMedium!)),
               onTap: () => _push(context, const AboutPage()),

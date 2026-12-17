@@ -34,7 +34,6 @@ import '../../pets/overlay_channel.dart' show petOverlayChannelProvider;
 import '../../pets/pet_overlay_bridge.dart';
 import '../../state/android_features.dart';
 import '../../state/compose_inbox.dart';
-import '../../state/entertainment_state.dart';
 import '../../state/hosts_state.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
@@ -182,8 +181,6 @@ class _WebHomeState extends ConsumerState<WebHome> {
   @override
   Widget build(BuildContext context) {
     final access = ref.watch(dshWebAccessProvider);
-    // Productivity mode: no forum link host, no floating pet on this page.
-    final showEntertainment = ref.watch(entertainmentEnabledProvider);
     final phoneLayout = ref.watch(settingsProvider.select((s) => s.webPhoneLayout));
     final link = _link;
     void onSession(String? id) => _onSession(link, id);
@@ -222,8 +219,8 @@ class _WebHomeState extends ConsumerState<WebHome> {
           const BotAlertsHost(),
           const LinkHost(),
           const WebEntryHost(),
-          if (showEntertainment) const ForumLinkHost(),
-          if (showEntertainment) const _PetHost(),
+          const ForumLinkHost(),
+          const _PetHost(),
         ],
       ),
     );

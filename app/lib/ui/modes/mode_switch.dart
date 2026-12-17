@@ -12,7 +12,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
-import '../../state/entertainment_state.dart';
 import '../../state/app_mode_state.dart';
 import '../../state/slim_mode_state.dart';
 import '../../state/ui_mode_state.dart';
@@ -202,7 +201,7 @@ String appModeShortLabel(L10n l10n, AppMode mode) => switch (mode) {
 };
 
 /// The drawer's key to 模式 (and from there to 网页界面).
-class ModeKey extends ConsumerWidget {
+class ModeKey extends StatelessWidget {
   const ModeKey({super.key, this.current = AppMode.work, this.size = 36, this.tier = GlassTier.pill});
 
   final AppMode current;
@@ -210,8 +209,7 @@ class ModeKey extends ConsumerWidget {
   final GlassTier tier;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    if (!ref.watch(entertainmentEnabledProvider)) return const SizedBox.shrink();
+  Widget build(BuildContext context) {
     return GlassIconButton(
       key: const ValueKey('mode-key'),
       icon: AppIcons.modes,
@@ -249,16 +247,10 @@ class _ModeLaunchState extends ConsumerState<ModeLaunch> {
   Widget build(BuildContext context) {
     final mode = ref.watch(appModeProvider);
     final launched = ref.watch(modeLaunchedProvider);
-    // The switch reads back from prefs asynchronously; its default is off. Both
-    // answers have to be in before the launch can be decided, or a person who
-    // turned entertainment on and starts in 酒馆 would land in 工作 instead.
-    final entertainment = ref.watch(entertainmentProvider);
     if (launched) return widget.child;
     // 精简模式 too, so nothing put away shows for a frame.
     final slim = ref.watch(slimModeProvider);
-    if (!mode.loaded || !entertainment.loaded || !slim.loaded) {
-      return const AppBackdrop(child: SizedBox.expand());
-    }
+    if (!mode.loaded || !slim.loaded) return const AppBackdrop(child: SizedBox.expand());
     // A mode put away opens 工作 instead (the choice stays for when it is back).
     final startup = slim.showsMode(mode.startup) ? mode.startup : AppMode.work;
     if (startup == AppMode.work) {

@@ -5,7 +5,6 @@
 import 'package:dsh_app/companion/companion_residency.dart';
 import 'package:dsh_app/pets/pet_signals.dart';
 import 'package:dsh_app/state/app_mode_state.dart';
-import 'package:dsh_app/state/entertainment_state.dart';
 import 'package:dsh_app/state/slim_mode_state.dart';
 import 'package:dsh_app/tavern/tavern_preview.dart';
 import 'package:dsh_app/tavern/tavern_provider.dart';
@@ -40,21 +39,8 @@ class _Residency extends CompanionResidency {
   }
 }
 
-/// The switch already read back: no prefs round trip.
-class _FixedEntertainment extends EntertainmentController {
-  _FixedEntertainment(this.enabled);
-
-  final bool enabled;
-
-  @override
-  EntertainmentSettings build() => EntertainmentSettings(enabled: enabled, loaded: true);
-}
-
 Widget _app(Widget home) => ProviderScope(
-  overrides: [
-    tavernProvider.overrideWith((ref) => PreviewTavern(tick: const Duration(milliseconds: 1))),
-    entertainmentProvider.overrideWith(() => _FixedEntertainment(true)),
-  ],
+  overrides: [tavernProvider.overrideWith((ref) => PreviewTavern(tick: const Duration(milliseconds: 1)))],
   child: MaterialApp(
     debugShowCheckedModeBanner: false,
     theme: withTestFonts(buildLightTheme()),
@@ -68,8 +54,8 @@ Widget _app(Widget home) => ProviderScope(
 Future<ProviderContainer> _loaded() async {
   final container = ProviderContainer();
   addTearDown(container.dispose);
-  container.read(slimModePrefsProvider);
-  await container.read(slimModePrefsProvider.notifier).ready;
+  container.read(slimModeProvider);
+  await container.read(slimModeProvider.notifier).ready;
   return container;
 }
 
@@ -78,7 +64,7 @@ void main() {
 
   group('the choice', () {
     test('nothing is put away until the person says so', () async {
-      final slim = (await _loaded()).read(slimModePrefsProvider);
+      final slim = (await _loaded()).read(slimModeProvider);
       expect(slim.loaded, isTrue);
       expect(slim.on, isFalse);
       expect(slim.modes, AppMode.values);
@@ -86,44 +72,26 @@ void main() {
 
     test('kept across launches, in the order it lists them; an unknown name is let go', () async {
       final container = await _loaded();
-      await container.read(slimModePrefsProvider.notifier).set({SlimFeature.community, SlimFeature.tavern});
+      await container.read(slimModeProvider.notifier).set({SlimFeature.community, SlimFeature.tavern});
       final prefs = await SharedPreferences.getInstance();
       expect(prefs.getStringList(SlimModeController.key), ['tavern', 'community']);
 
       SharedPreferences.setMockInitialValues({
         SlimModeController.key: ['tavern', 'gone', 'pets'],
       });
-      final next = (await _loaded()).read(slimModePrefsProvider);
+      final next = (await _loaded()).read(slimModeProvider);
       expect(next.hidden, {SlimFeature.tavern, SlimFeature.pets});
       expect(next.modes, [AppMode.work, AppMode.companion]);
     });
 
     test('one switch at a time leaves the rest as they are', () async {
       final container = await _loaded();
-      final notifier = container.read(slimModePrefsProvider.notifier);
+      final notifier = container.read(slimModeProvider.notifier);
       await notifier.show(SlimFeature.companion, false);
       await notifier.show(SlimFeature.pets, false);
       await notifier.show(SlimFeature.companion, true);
-      expect(container.read(slimModePrefsProvider).hidden, {SlimFeature.pets});
+      expect(container.read(slimModeProvider).hidden, {SlimFeature.pets});
     });
-  });
-
-  test('生产力模式 puts every slim feature away without touching the stored choice', () async {
-    final container = await _loaded();
-    final before = container.read(slimModePrefsProvider);
-    await container.read(slimModePrefsProvider.notifier).show(SlimFeature.pets, false);
-    // Stored choice now hides pets; productivity mode hides the rest as well.
-    final shownByPrefs = container.read(slimModePrefsProvider);
-    expect(shownByPrefs.shows(SlimFeature.pets), isFalse);
-    expect(container.read(slimModeProvider).shows(SlimFeature.companion), isFalse);
-    expect(container.read(slimModeProvider).modes, [AppMode.work]);
-
-    // Turning entertainment on again uses the stored choices, not the union.
-    await container.read(entertainmentProvider.notifier).setEnabled(true);
-    final after = container.read(slimModeProvider);
-    expect(after.hidden, shownByPrefs.hidden);
-    expect(after.shows(SlimFeature.companion), isTrue);
-    expect(before.hidden, isEmpty);
   });
 
   group('her room put away', () {
@@ -132,13 +100,13 @@ void main() {
         final residency = _Residency(on: on);
         final container = ProviderContainer(overrides: [companionResidencyProvider.overrideWith(() => residency)]);
         addTearDown(container.dispose);
-        await container.read(slimModePrefsProvider.notifier).ready;
-        await container.read(slimModePrefsProvider.notifier).show(SlimFeature.companion, false);
+        await container.read(slimModeProvider.notifier).ready;
+        await container.read(slimModeProvider.notifier).show(SlimFeature.companion, false);
         await Future<void>.delayed(Duration.zero);
         expect(residency.asked, on ? [false] : isEmpty);
 
         // Back again: hers to turn on, not the switch's.
-        await container.read(slimModePrefsProvider.notifier).show(SlimFeature.companion, true);
+        await container.read(slimModeProvider.notifier).show(SlimFeature.companion, true);
         expect(residency.asked, on ? [false] : isEmpty);
       });
     }
@@ -146,7 +114,7 @@ void main() {
 
   test('the pet leaves the chat', () async {
     final container = await _loaded();
-    await container.read(slimModePrefsProvider.notifier).show(SlimFeature.pets, false);
+    await container.read(slimModeProvider.notifier).show(SlimFeature.pets, false);
     expect(container.read(currentPetPackProvider), isNull);
   });
 
@@ -213,12 +181,12 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('slim-tavern')));
     await tester.pumpAndSettle();
-    expect(container.read(slimModePrefsProvider).hidden, {SlimFeature.tavern});
+    expect(container.read(slimModeProvider).hidden, {SlimFeature.tavern});
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getStringList(SlimModeController.key), ['tavern']);
 
     await tester.tap(find.byKey(const ValueKey('slim-tavern')));
     await tester.pumpAndSettle();
-    expect(container.read(slimModePrefsProvider).on, isFalse);
+    expect(container.read(slimModeProvider).on, isFalse);
   });
 }

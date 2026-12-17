@@ -18,7 +18,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../l10n/l10n.dart';
 import '../state/android_features.dart';
-import '../state/entertainment_state.dart';
 import '../ui/companion/companion_page.dart';
 import '../ui/features/feature_catalog.dart';
 import '../ui/settings/index/settings_pages.dart';
@@ -84,39 +83,23 @@ Widget? pageForId(String id, String? sessionId) {
 
 typedef PageResolver = Widget? Function(String id, String? sessionId);
 
-// Companion and tavern do not have catalog entries. Other entertainment
-// links are identified by the same marker the catalog uses.
-const _entertainmentPageIds = <String>{companionPageLink, tavernPageLink};
-
-/// [pageForId] with the entertainment switch taken into account. A closed
-/// entry keeps its link id but resolves to null, so the router does not open it.
-Widget? entertainmentPageForId(String id, String? sessionId, {required bool allowed}) {
-  if (!allowed) {
-    if (_entertainmentPageIds.contains(id)) return null;
-    for (final section in featureSections) {
-      for (final item in section.items) {
-        if (item.id == id && item.entertainment) return null;
-      }
-    }
-  }
-  return pageForId(id, sessionId);
-}
-
-/// Resolve the platform's page, then apply the current productivity choice.
-/// Read the choice at call time: the link host keeps this resolver while the
-/// user can change the switch.
+/// [pageForId] (tests swap in light pages); on HarmonyOS, Android's own pages
+/// lead to its form of them ([SettingsIndex.ohosLink]) or have none
+/// ([registerPageLinks] says so). Android and iOS have nothing of HarmonyOS's own;
+/// iOS has none of Android's own but what it has too ([SettingSpot.iosToo]).
 final pageLinkResolverProvider = Provider<PageResolver>((ref) {
   final os = ref.watch(operatingSystemProvider);
+  if (os == 'ohos') {
+    return (id, sessionId) {
+      final target = SettingsIndex.ohosLink(id);
+      return SettingsIndex.androidOnlyLink(target) ? null : pageForId(target, sessionId);
+    };
+  }
   final android = ref.watch(androidSystemFeaturesProvider);
-  return (id, sessionId) {
-    if (os == 'ohos') {
-      id = SettingsIndex.ohosLink(id);
-      if (SettingsIndex.androidOnlyLink(id)) return null;
-    } else if (SettingsIndex.ohosOnlyLink(id) || (!android && SettingsIndex.androidOnlyLink(id, ios: os == 'ios'))) {
-      return null;
-    }
-    return entertainmentPageForId(id, sessionId, allowed: ref.read(entertainmentEnabledProvider));
-  };
+  return (id, sessionId) =>
+      SettingsIndex.ohosOnlyLink(id) || (!android && SettingsIndex.androidOnlyLink(id, ios: os == 'ios'))
+      ? null
+      : pageForId(id, sessionId);
 });
 
 /// Routes `dshgo://open/…` to its page, pushed over the home route. [session]

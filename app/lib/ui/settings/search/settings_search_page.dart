@@ -15,7 +15,6 @@ import '../../../performance/performance_state.dart';
 import '../../../state/android_features.dart';
 import '../../../state/ask_ai.dart' show askAiAvailableProvider;
 import '../../../state/engine_settings_state.dart';
-import '../../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../../state/hosts_state.dart';
 import '../../../state/phone_state.dart';
 import '../../../state/plugin_config/plugin_config_state.dart';
@@ -68,17 +67,6 @@ class RecentSearches extends Notifier<List<String>> {
 }
 
 final recentSearchesProvider = NotifierProvider<RecentSearches, List<String>>(RecentSearches.new);
-
-/// Play pages and individual rows on otherwise-core pages. Keep the rest of
-/// 外观 searchable, including the productivity switch itself.
-const _playHalfPages = <SettingsPageId>{SettingsPageId.pets, SettingsPageId.voiceReading};
-final _playHalfSpots = {
-  Spots.wallpaper.id,
-  Spots.star.id,
-  Spots.community.id,
-  Spots.shareConfig.id,
-  Spots.slimMode.id,
-};
 
 /// Why [condition] keeps an entry from showing right now; null when it shows.
 String? unavailableReason(WidgetRef ref, SpotCondition? condition, L10n l10n) {
@@ -286,16 +274,10 @@ typedef _IndexKey = ({bool androidFeatures, bool desktop, String locale});
 /// Older plugin titles use AppLocale.current even when passed a locale.
 final _searchIndexProvider = Provider.autoDispose.family<SettingsSearchIndex, _IndexKey>(
   (ref, key) {
-    final entertainment = ref.watch(entertainmentEnabledProvider);
     final localDsh = ref.watch(localDshEnabledProvider);
     final spots = [
       for (final spot in [...SettingsIndex.spots, ...ref.watch(_pluginSpotsProvider)])
-        if ((localDsh || !SettingsIndex.requiresLocalDsh(spot)) &&
-            (entertainment ||
-                (!_playHalfPages.contains(spot.page) &&
-                    !_playHalfPages.contains(spot.opens) &&
-                    !_playHalfSpots.contains(spot.id))))
-          spot,
+        if (localDsh || !SettingsIndex.requiresLocalDsh(spot)) spot,
     ];
     return SettingsSearchIndex(
       spots: spots,

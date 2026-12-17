@@ -15131,18 +15131,6 @@ class L10nZh extends L10n {
   String get hubQuickPanelItemsNone => '没有选择，左滑不会打开';
 
   @override
-  String get settingsEntertainment => '娱乐内容';
-
-  @override
-  String get settingsEntertainmentHint => '关闭后隐藏所有娱乐入口';
-
-  @override
-  String get settingsProductivity => '生产力模式';
-
-  @override
-  String get settingsProductivityHint => '开启后隐藏娱乐入口，只留工作';
-
-  @override
   String easterEggKnockHint(int remaining) {
     return '再敲 $remaining 下';
   }
@@ -25475,12 +25463,6 @@ class L10nZh extends L10n {
 
   @override
   String get searchKwQuickPanel => '左滑,快捷入口,手势,滑动,目录,自定义目录,快捷,常用入口';
-
-  @override
-  String get searchKwEntertainment => '娱乐,娱乐内容,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享,关闭娱乐';
-
-  @override
-  String get searchKwProductivity => '生产力,生产力模式,专注,工作,隐藏娱乐,关闭娱乐,酒馆,伙伴,宠物,DS Bot,社区,论坛,分享';
 
   @override
   String get searchNeedsSlimShown => '已在精简模式里收起';

@@ -57,7 +57,6 @@ import '../../state/session_modes.dart';
 import '../../state/sessions_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/slim_mode_state.dart';
-import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../state/usage_state.dart';
 import '../../state/voice_state.dart';
 import '../../state/workspaces_state.dart' show selectedWorkspaceProvider, workspaceTitle;
@@ -2064,10 +2063,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                                   suggestions: ref.watch(settingsProvider.select((s) => s.chatSuggestions))
                                       ? defaultSuggestions
                                       : const [],
-                                  tips: defaultTips(
-                                    hidden: ref.watch(slimModeProvider.select((s) => s.hidden)),
-                                    entertainment: ref.watch(entertainmentEnabledProvider),
-                                  ),
+                                  tips: defaultTips(hidden: ref.watch(slimModeProvider.select((s) => s.hidden))),
                                   connecting: connAsync.isLoading,
                                   starting: starting,
                                   tidying: tidying,

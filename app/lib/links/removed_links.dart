@@ -1,14 +1,8 @@
 /// Which of the app's optional halves this build offers.
 ///
-/// Two different ideas live here, and they are deliberately separate:
-///
-/// - **Entertainment** is a runtime preference
-///   (`state/entertainment_state.dart`): tavern, companion, pets, bots, the
-///   community page and forum, wallpapers, share posters, replay, and the
-///   effects around them. The person turns it on or off in 设置; the code is
-///   always compiled. Nothing here decides that.
-/// - **Links to the project's servers** are build-time constants below. They
-///   are about where the app is allowed to talk, not about what it offers.
+/// The switches below are build-time constants: they say where the app may
+/// talk, not what it offers. What a person sees is controlled at runtime by
+/// 精简模式 (`state/slim_mode_state.dart`).
 ///
 /// What stays on regardless, because the app does not work without it:
 /// - the model provider the person configures (DeepSeek or their own endpoint);
@@ -19,9 +13,8 @@ library;
 /// The forum (`forum.dshtui.com`) and the workshop/plugin market that signs in
 /// through it.
 ///
-/// Off in this build: no requests to the forum host, and its screens are gated
-/// by the entertainment switch like the rest of the community half. The code
-/// stays, so setting this to true is all a build needs to bring it back.
+/// Off in this build: no requests to the forum host. The code stays, so
+/// setting this to true is all a build needs to bring it back.
 const bool forumEnabled = false;
 
 /// The workshop (plugin market uploads, companion packages). Requires

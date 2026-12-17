@@ -48,12 +48,12 @@ class _SlimStepPageState extends ConsumerState<SlimStepPage> {
 
   void _continue() {
     if (_slim) return setState(() => _picking = true);
-    unawaited(ref.read(slimModePrefsProvider.notifier).set(const {}));
+    unawaited(ref.read(slimModeProvider.notifier).set(const {}));
     widget.onDone();
   }
 
   void _putAway() {
-    unawaited(ref.read(slimModePrefsProvider.notifier).set({..._away}));
+    unawaited(ref.read(slimModeProvider.notifier).set({..._away}));
     widget.onDone();
   }
 

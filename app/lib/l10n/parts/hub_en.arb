@@ -196,10 +196,6 @@
   "hubQuickPanelSwipeHint": "Swipe right to left over the chat. Code blocks, tables and other content that scrolls sideways aren’t affected.",
   "hubQuickPanelItems": "What it lists",
   "hubQuickPanelItemsNone": "Nothing chosen: a left swipe won't open it",
-  "settingsEntertainment": "Entertainment",
-  "settingsEntertainmentHint": "Off hides every play entry",
-  "settingsProductivity": "Productivity mode",
-  "settingsProductivityHint": "On hides the play entries and leaves the work half"
   "easterEggKnockHint": "{remaining, plural, =1{1 knock left} other{{remaining} knocks left}}",
   "@easterEggKnockHint": {
     "placeholders": {

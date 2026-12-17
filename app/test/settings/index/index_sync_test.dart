@@ -229,9 +229,8 @@ void main() {
           ),
         ],
       ),
-      // Default productivity mode hides the play entries; the HarmonyOS-only
-      // pages are absent on Android too.
-      absent: {'community', 'page:pets', 'page:systemActions', 'page:linuxEnvironment'},
+      // HarmonyOS's own pages: 系统操作 stands in for 手机操控, Linux 环境 is extra.
+      absent: {'page:systemActions', 'page:linuxEnvironment'},
     );
   });
 
@@ -246,16 +245,11 @@ void main() {
   });
 
   testWidgets('关于 DSH Go', (tester) async {
-    await _check(tester, SettingsPageId.about, () => _app(tester, const AboutPage(), _running()), absent: {'star'});
+    await _check(tester, SettingsPageId.about, () => _app(tester, const AboutPage(), _running()));
   });
 
   testWidgets('主题', (tester) async {
-    await _check(
-      tester,
-      SettingsPageId.appearance,
-      () => _app(tester, const AppearancePage(), _running()),
-      absent: {'wallpaper'},
-    );
+    await _check(tester, SettingsPageId.appearance, () => _app(tester, const AppearancePage(), _running()));
   });
 
   testWidgets('宠物', (tester) async {

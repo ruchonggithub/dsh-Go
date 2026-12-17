@@ -11,7 +11,6 @@ import '../../feel/feel.dart';
 import '../../l10n/l10n.dart';
 import '../../state/app_info.dart';
 import '../../state/easter_egg_state.dart';
-import '../../state/entertainment_state.dart';
 import '../../state/star_prompt.dart' show starLinkOpenerProvider;
 import '../../state/update_state.dart';
 import '../shell/brand_mark.dart';
@@ -43,7 +42,7 @@ class AboutPage extends ConsumerWidget {
     return AppPage.list(
       title: l10n.hubAbout,
       children: [
-        if (ref.watch(entertainmentEnabledProvider)) const StargazerPlaqueCard(),
+        const StargazerPlaqueCard(),
         SettingsSection(
           children: [
             SettingsTile(
@@ -67,18 +66,16 @@ class AboutPage extends ConsumerWidget {
               AppInfo.forkAuthorGithubUrl,
               spot: Spots.forkAuthor,
             ),
-            // 生产力模式 on: the star prompt is part of the play half.
-            if (ref.watch(entertainmentEnabledProvider))
-              SettingsTile(
-                key: const ValueKey('settings-star'),
-                spot: Spots.star,
-                onTap: () => unawaited(
-                  openStarProject(
-                    ProviderScope.containerOf(context, listen: false),
-                    ScaffoldMessenger.maybeOf(context),
-                  ),
+            SettingsTile(
+              key: const ValueKey('settings-star'),
+              spot: Spots.star,
+              onTap: () => unawaited(
+                openStarProject(
+                  ProviderScope.containerOf(context, listen: false),
+                  ScaffoldMessenger.maybeOf(context),
                 ),
               ),
+            ),
             SettingsTile(
               spot: Spots.licenses,
               onTap: () => showLicensePage(
@@ -94,7 +91,7 @@ class AboutPage extends ConsumerWidget {
         SettingsSection(
           title: l10n.hubAboutAcknowledgements,
           children: [
-            if (ref.watch(entertainmentEnabledProvider)) const _AuthorKnockTile(),
+            const _AuthorKnockTile(),
             _authorLink(
               context,
               ref,

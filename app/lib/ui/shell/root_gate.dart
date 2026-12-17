@@ -23,7 +23,6 @@ import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
 import '../../state/notify_state.dart';
 import '../../state/ohos_linux_state.dart';
-import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../state/onboarding_state.dart';
 import '../../state/settings_state.dart';
 import '../../state/ui_mode_state.dart';
@@ -240,12 +239,9 @@ class _RootGateState extends ConsumerState<RootGate> {
   void _chooseLocal() {
     _observeSetup(UsageOperation.onboardingLocal);
     _beside = true;
-    // 生产力模式 already puts the play half away, and 精简模式 only offers to
-    // put parts of that half away: skip straight to the next step.
-    final slimStep = ref.read(entertainmentEnabledProvider);
-    unawaited(_prefs.setSetupStep(slimStep ? SetupStep.slim : SetupStep.appearance));
+    unawaited(_prefs.setSetupStep(SetupStep.slim));
     _startUnpack();
-    _goTo(slimStep ? OnboardingStep.slim : OnboardingStep.appearance);
+    _goTo(OnboardingStep.slim);
     unawaited(showUsagePrivacyNotice(context, platform: ref.read(operatingSystemProvider)));
   }
 
@@ -486,8 +482,7 @@ class _RootGateState extends ConsumerState<RootGate> {
           chooseRuntime: _chooseRuntime,
           beside: _beside,
           onLocal: _chooseRuntime ? _chooseLocal : null,
-          // 生产力模式 hides the entertainment half, 酒馆 included.
-          onTavern: _chooseRuntime && ref.watch(entertainmentEnabledProvider) ? _chooseTavern : null,
+          onTavern: _chooseRuntime ? _chooseTavern : null,
           onSlimDone: _afterSlim,
           onAppearanceDone: _afterAppearance,
           onAccessDone: _afterAccess,

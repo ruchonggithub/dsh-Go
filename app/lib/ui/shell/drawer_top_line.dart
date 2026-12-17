@@ -11,7 +11,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../l10n/l10n.dart';
-import '../../state/entertainment_state.dart' show entertainmentEnabledProvider;
 import '../../state/visit_days_state.dart';
 import '../common/pressable.dart';
 import '../common/sliding_number.dart';
@@ -29,10 +28,6 @@ class DrawerTopLine extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = context.l10n;
     final scheme = Theme.of(context).colorScheme;
-    // 生产力模式: no day count and no keepsake calendar — the plain wordmark.
-    if (!ref.watch(entertainmentEnabledProvider)) {
-      return BrandLockup(key: const ValueKey('brand'), height: height);
-    }
     final visits = ref.watch(visitDaysProvider);
     final today = dayKey(ref.watch(visitClockProvider)());
     final unlit = visits.loaded && visits.lit != today;

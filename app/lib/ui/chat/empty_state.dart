@@ -77,7 +77,7 @@ const defaultSuggestions = <ChatSuggestion>[
 /// a gesture or entry the app really has (see the handlers it describes):
 /// none about what 精简模式 put away ([hidden]), and on desktop none about
 /// mobile-only gestures (long-press, swipe, launcher icon, floating pets).
-List<String> defaultTips({Set<SlimFeature> hidden = const {}, bool entertainment = true}) {
+List<String> defaultTips({Set<SlimFeature> hidden = const {}}) {
   if (isDesktop) {
     return [
       appL10n.desktopTipSteer,
@@ -99,7 +99,7 @@ List<String> defaultTips({Set<SlimFeature> hidden = const {}, bool entertainment
       appL10n.viewTipChartDrag,
       appL10n.desktopTipCopyPath,
       appL10n.viewTipAnswerInline,
-      if (entertainment) appL10n.viewTipWallpaper,
+      appL10n.viewTipWallpaper,
     ];
   }
   return [
