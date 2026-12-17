@@ -409,6 +409,18 @@ android {
 
 App 的签名预检认 lineage：新包的签名历史里含已装版本的签名，就当作一致。
 
+### 本 fork 的长期签名（本机构建）
+
+本仓库的 Windows 构建（`dsh-go-build/build-apk-windows.ps1`）固定使用一把长期发布密钥，缺配置直接报错，不再回落到 debug 签名；构建完成还会校验 APK 证书指纹。
+
+- 密钥库：`F:\work\workspace\ruchong\ai\deepseek-harness\dsh-go-build\signing\fork-release.jks`
+- 口令与说明：同目录的 `credentials.txt`、`signing/README.md`（均不在 git 内，勿提交）
+- 配置：`app/android/key.properties`（git 忽略）指向该密钥，alias `dsh`
+- 证书 SHA-256：`EB:64:4F:41:68:09:63:16:7E:20:03:F1:8E:E1:7A:79:15:E7:82:9A:78:23:54:49:40:63:9C:75:AE:D4:4C:F0`
+- 校验：`apksigner verify --print-certs <apk>` 的 SHA-256 必须是上面的指纹，而不是 `B907D74A…EFDE021`（Android Debug）
+
+**换机器或备份**：把整个 `signing` 目录复制走；丢失密钥后无法再发布可覆盖升级的版本。2.0.0-1 及更早的 fork 包是 debug 签名，第一次换到这把密钥需要卸载旧版一次。
+
 ## App 怎么更新
 
 ```text
