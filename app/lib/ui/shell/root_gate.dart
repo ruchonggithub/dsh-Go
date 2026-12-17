@@ -486,7 +486,8 @@ class _RootGateState extends ConsumerState<RootGate> {
           chooseRuntime: _chooseRuntime,
           beside: _beside,
           onLocal: _chooseRuntime ? _chooseLocal : null,
-          onTavern: _chooseRuntime ? _chooseTavern : null,
+          // 生产力模式 hides the entertainment half, 酒馆 included.
+          onTavern: _chooseRuntime && ref.watch(entertainmentEnabledProvider) ? _chooseTavern : null,
           onSlimDone: _afterSlim,
           onAppearanceDone: _afterAppearance,
           onAccessDone: _afterAccess,
