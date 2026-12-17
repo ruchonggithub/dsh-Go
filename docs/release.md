@@ -421,6 +421,15 @@ App 的签名预检认 lineage：新包的签名历史里含已装版本的签�
 
 **换机器或备份**：把整个 `signing` 目录复制走；丢失密钥后无法再发布可覆盖升级的版本。2.0.0-1 及更早的 fork 包是 debug 签名，第一次换到这把密钥需要卸载旧版一次。
 
+### 自建 DSH Remote 服务器的 HTTPS 证书
+
+本 fork 信任 `app.home.ruchong.icu:13080` 的自签证书（来自 ds-harness-remote 的 `apps/android/assets/dsh-local-ca.crt`，SAN：`app.home.ruchong.icu`、`home.ruchong.icu`、`10.0.0.213`）：
+
+- Dart 侧：`app/lib/remote/relay/relay_server_trust.dart` 内嵌 PEM，按精确 DER 固定；`DshRemoteRelayBackend` 创建的 `RemoteAccount` 传入该 `HttpClient` 与 WebSocket 连接器。只信任这一张证书，其他主机仍走系统校验。
+- Android 侧：`app/android/app/src/main/res/raw/dsh_local_ca.crt` + `network_security_config.xml`，仅为 `app.home.ruchong.icu`、`home.ruchong.icu` 增加这张信任锚（WebView/Java 网络栈）。
+- 证书 SHA-256：`16CB23C6856694C4A2C894286E64BCF249EB1A28CFF58702E1693CDFEDA48CA8`，有效期至 2036-11-12。
+- 服务器换证书时必须替换上述 PEM 和 raw 文件并重编 APK；否则客户端会拒绝新证书。
+
 ## App 怎么更新
 
 ```text
