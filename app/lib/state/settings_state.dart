@@ -266,6 +266,7 @@ class SettingsController extends Notifier<AppSettings> {
         (m) => m.name == prefs?.getString(_themeKey),
         orElse: () => ThemeMode.system,
       ),
+      localDshEnabled: prefs?.getBool(_localDshKey) ?? false,
       autoStartLocal: prefs?.getBool(_autoStartKey) ?? ref.read(performanceDefaultsProvider).autoStartLocal,
       autoStartLocalExplicit: explicitAutoStart,
       autoApproveCommands: prefs?.getBool(_autoApproveKey) ?? false,

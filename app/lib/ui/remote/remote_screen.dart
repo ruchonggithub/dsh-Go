@@ -411,7 +411,7 @@ class _AccountCardState extends ConsumerState<_AccountCard> {
               _EdgeIconButton(
                 icon: const Icon(AppIcons.add, size: 20),
                 tooltip: l10n.remoteAddAccount,
-                onPressed: () => unawaited(showSelfHostedLogin(context, initialServer: account.server)),
+                onPressed: () => unawaited(showSelfHostedLogin(context, initialServer: selection?.origin ?? account.server)),
               ),
               _EdgeTextButton(
                 label: l10n.remoteSignOut,

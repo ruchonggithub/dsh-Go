@@ -67,7 +67,9 @@ void main() {
   }
 
   Future<void> tap(WidgetTester tester, Finder finder) async {
-    await tester.ensureVisible(finder);
+    // AppPage keeps its bar over the scroll view: center the row below it instead of
+    // letting the default top alignment hide the target under the bar.
+    await Scrollable.ensureVisible(tester.element(finder), alignment: 0.4);
     await tester.pumpAndSettle();
     await tester.tap(finder);
     await tester.pumpAndSettle();
