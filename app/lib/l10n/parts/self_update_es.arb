@@ -26,5 +26,9 @@
   "selfUpdateFailedMessage": "La instalación falló. Revisa el aviso del sistema y el código de error, y elige manualmente una vía para reintentar.",
   "selfUpdateErrorCode": "Código de error: {code}",
   "selfUpdateEndWaiting": "Finalizar esta espera",
-  "selfUpdateEndWaitingNote": "Finaliza la espera solo cuando el sistema ya haya terminado. Esto limpia el estado de espera sin cancelar la instalación del sistema ni reintentar automáticamente; reinstalar seguirá pidiendo confirmación."
+  "selfUpdateEndWaitingNote": "Finaliza la espera solo cuando el sistema ya haya terminado. Esto limpia el estado de espera sin cancelar la instalación del sistema ni reintentar automáticamente; reinstalar seguirá pidiendo confirmación.",
+  "selfUpdateOtherInstaller": "Otro instalador del dispositivo",
+  "selfUpdateOtherInstallerHint": "El sistema muestra los instaladores o gestores de archivos del dispositivo que pueden abrir APK. Elige uno para instalar; DSH Go no ve el resultado y siguen aplicándose ese instalador y las reglas de seguridad del sistema.",
+  "selfUpdateOtherInstallerInstalling": "Elige un instalador en el selector del sistema",
+  "selfUpdateOtherInstallerChooserTitle": "Elegir instalador"
 }

@@ -26,5 +26,9 @@
   "selfUpdateFailedMessage": "이번 설치에 실패했어요. 시스템 안내와 오류 코드를 확인한 뒤 설치 경로를 직접 골라 다시 시도해 주세요.",
   "selfUpdateErrorCode": "오류 코드: {code}",
   "selfUpdateEndWaiting": "대기 종료",
-  "selfUpdateEndWaitingNote": "시스템 설치가 끝난 것을 확인한 뒤 종료해 주세요. 대기 상태만 지우며 시스템 설치를 취소하거나 자동 재시도하지 않아요. 다시 설치하려면 시스템 확인이 필요해요."
+  "selfUpdateEndWaitingNote": "시스템 설치가 끝난 것을 확인한 뒤 종료해 주세요. 대기 상태만 지우며 시스템 설치를 취소하거나 자동 재시도하지 않아요. 다시 설치하려면 시스템 확인이 필요해요.",
+  "selfUpdateOtherInstaller": "이 기기의 다른 설치 관리자",
+  "selfUpdateOtherInstallerHint": "APK를 열 수 있는 이 기기의 설치 관리자나 파일 관리자가 시스템에 표시돼요. 하나를 선택해 설치하며, DSH Go는 설치 결과를 받지 못하고 선택한 앱과 시스템 보안 정책이 계속 적용돼요.",
+  "selfUpdateOtherInstallerInstalling": "시스템 선택 화면에서 설치 관리자 선택",
+  "selfUpdateOtherInstallerChooserTitle": "설치 관리자 선택"
 }

@@ -85,5 +85,8 @@
   "updateDownloadingPercent": "Downloading {percent}%",
   "updateDesktopInstallRestart": "Install & restart",
   "updateDesktopInstallingNote": "Launching the installer. The app will close and reopen automatically once updated.",
-  "updateDesktopOpenInstaller": "Open installer manually"
+  "updateDesktopOpenInstaller": "Open installer manually",
+  "updateInstallWithOtherInstaller": "Install with another installer",
+  "updateOtherInstallerUnavailable": "Couldn’t open another installer",
+  "updateOtherInstallerUnavailableMessage": "The system has no installer chooser available, or launching it was blocked. Try the system installer, retry, or export the APK."
 }

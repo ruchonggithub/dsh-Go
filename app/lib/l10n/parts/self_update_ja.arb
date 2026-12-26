@@ -26,5 +26,9 @@
   "selfUpdateFailedMessage": "今回のインストールは失敗しました。システムの案内とエラーコードを確認し、手動で経路を選んで再試行してください。",
   "selfUpdateErrorCode": "エラーコード：{code}",
   "selfUpdateEndWaiting": "待機を終了",
-  "selfUpdateEndWaitingNote": "システム側でインストールが終了したことを確認してから押してください。アプリ側の待機状態を解除するだけで、システムのインストールを中断したり自動再試行したりはしません。再インストール時は引き続き確認が必要です。"
+  "selfUpdateEndWaitingNote": "システム側でインストールが終了したことを確認してから押してください。アプリ側の待機状態を解除するだけで、システムのインストールを中断したり自動再試行したりはしません。再インストール時は引き続き確認が必要です。",
+  "selfUpdateOtherInstaller": "この端末の他のインストーラー",
+  "selfUpdateOtherInstallerHint": "APK を開けるこの端末のインストーラーやファイルマネージャーがシステムから表示されます。選んだアプリでインストールします。DSH Go はインストール結果を取得せず、そのアプリとシステムのセキュリティポリシーに従います。",
+  "selfUpdateOtherInstallerInstalling": "システムの選択画面でインストーラーを選んでください",
+  "selfUpdateOtherInstallerChooserTitle": "インストーラーを選択"
 }

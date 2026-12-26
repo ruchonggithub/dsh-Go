@@ -27545,6 +27545,19 @@ class L10nKo extends L10n {
       '시스템 설치가 끝난 것을 확인한 뒤 종료해 주세요. 대기 상태만 지우며 시스템 설치를 취소하거나 자동 재시도하지 않아요. 다시 설치하려면 시스템 확인이 필요해요.';
 
   @override
+  String get selfUpdateOtherInstaller => '이 기기의 다른 설치 관리자';
+
+  @override
+  String get selfUpdateOtherInstallerHint =>
+      'APK를 열 수 있는 이 기기의 설치 관리자나 파일 관리자가 시스템에 표시돼요. 하나를 선택해 설치하며, DSH Go는 설치 결과를 받지 못하고 선택한 앱과 시스템 보안 정책이 계속 적용돼요.';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => '시스템 선택 화면에서 설치 관리자 선택';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => '설치 관리자 선택';
+
+  @override
   String get backupRecordFailed => '복구 기록을 기기에 저장하지 못했어요. 위의 대화 ID를 메모해 두고 대상 호스트에서 확인한 뒤 중복 가져오기 하지 마세요.';
 
   @override
@@ -35799,6 +35812,16 @@ class L10nKo extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => '설치 프로그램 직접 열기';
+
+  @override
+  String get updateInstallWithOtherInstaller => '다른 설치 관리자로 설치';
+
+  @override
+  String get updateOtherInstallerUnavailable => '다른 설치 관리자를 열지 못했어요';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage =>
+      '사용할 수 있는 설치 관리자 선택 화면이 없거나 실행이 차단됐어요. 일반 설치를 사용하거나, 다시 시도하거나, APK를 내보내 보세요.';
 
   @override
   String get usageStatsTitle => '익명 사용 통계 보내기';

@@ -28696,6 +28696,19 @@ class L10nEn extends L10n {
       'Only end waiting once the system is done. This clears our wait state without cancelling the system install or auto-retrying; reinstalling still needs confirmation.';
 
   @override
+  String get selfUpdateOtherInstaller => 'Other on-device installer';
+
+  @override
+  String get selfUpdateOtherInstallerHint =>
+      'The system lists on-device installers or file managers that can open APKs. Pick one to install; DSH Go does not see the result, and that installer and system security rules still apply.';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => 'Pick an installer in the system chooser';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => 'Choose installer';
+
+  @override
   String get backupRecordFailed =>
       'Couldn’t save the restore record locally. Note the conversation ID above and check the target host—don’t import again.';
 
@@ -37331,6 +37344,16 @@ class L10nEn extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => 'Open installer manually';
+
+  @override
+  String get updateInstallWithOtherInstaller => 'Install with another installer';
+
+  @override
+  String get updateOtherInstallerUnavailable => 'Couldn’t open another installer';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage =>
+      'The system has no installer chooser available, or launching it was blocked. Try the system installer, retry, or export the APK.';
 
   @override
   String get usageStatsTitle => 'Send anonymous usage stats';

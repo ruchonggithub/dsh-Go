@@ -138,4 +138,7 @@ class WindowsUpdateInstaller implements UpdateInstaller {
       return false;
     }
   }
+
+  @override
+  Future<bool> openWithOtherInstaller(String path, {String? title}) async => false;
 }

@@ -85,5 +85,8 @@
   "updateDownloadingPercent": "Загрузка {percent}%",
   "updateDesktopInstallRestart": "Установить и перезапустить",
   "updateDesktopInstallingNote": "Запускается установщик. Приложение закроется и откроется снова после обновления.",
-  "updateDesktopOpenInstaller": "Открыть установщик вручную"
+  "updateDesktopOpenInstaller": "Открыть установщик вручную",
+  "updateInstallWithOtherInstaller": "Установить другим установщиком",
+  "updateOtherInstallerUnavailable": "Не удалось открыть другой установщик",
+  "updateOtherInstallerUnavailableMessage": "В системе нет доступного выбора установщика или запуск был заблокирован. Попробуйте обычную установку, повторите попытку или экспортируйте APK."
 }

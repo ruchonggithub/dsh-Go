@@ -29053,6 +29053,19 @@ class L10nEs extends L10n {
       'Finaliza la espera solo cuando el sistema ya haya terminado. Esto limpia el estado de espera sin cancelar la instalación del sistema ni reintentar automáticamente; reinstalar seguirá pidiendo confirmación.';
 
   @override
+  String get selfUpdateOtherInstaller => 'Otro instalador del dispositivo';
+
+  @override
+  String get selfUpdateOtherInstallerHint =>
+      'El sistema muestra los instaladores o gestores de archivos del dispositivo que pueden abrir APK. Elige uno para instalar; DSH Go no ve el resultado y siguen aplicándose ese instalador y las reglas de seguridad del sistema.';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => 'Elige un instalador en el selector del sistema';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => 'Elegir instalador';
+
+  @override
   String get backupRecordFailed =>
       'No se pudo guardar el registro de restauración localmente. Anota el ID de chat de arriba y revísalo en el host de destino antes de volver a importar.';
 
@@ -37896,6 +37909,16 @@ class L10nEs extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => 'Abrir instalador manualmente';
+
+  @override
+  String get updateInstallWithOtherInstaller => 'Instalar con otro instalador';
+
+  @override
+  String get updateOtherInstallerUnavailable => 'No se pudo abrir otro instalador';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage =>
+      'El sistema no tiene un selector de instaladores disponible o se bloqueó su inicio. Prueba la instalación normal, vuelve a intentarlo o exporta el APK.';
 
   @override
   String get usageStatsTitle => 'Enviar estadísticas anónimas de uso';

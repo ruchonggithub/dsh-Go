@@ -2,11 +2,18 @@ import 'package:flutter/services.dart';
 
 enum UpdateInstallRoute {
   system,
+
+  /// Hands the verified APK to an installer or file manager chosen in the
+  /// system chooser. This is not a privileged backend and has no journal.
+  otherInstaller,
   shizuku,
   adb,
 
   /// Only while a `host-root` plugin is enabled on the phone's engine.
   root;
+
+  /// Routes backed by the native privileged self-update journal.
+  bool get isPrivileged => this == shizuku || this == adb || this == root;
 
   static UpdateInstallRoute? parse(Object? value) => switch (value) {
     'shizuku' => shizuku,
@@ -182,7 +189,7 @@ class ChannelPrivilegedInstaller implements PrivilegedInstaller {
     required UpdateInstallRoute backend,
     int? port,
   }) async {
-    if (backend == UpdateInstallRoute.system || versionCode <= 0 ||
+    if (!backend.isPrivileged || versionCode <= 0 ||
         !RegExp(r'^[a-fA-F0-9]{64}$').hasMatch(sha256) ||
         (port != null && (port < 1 || port > 65535))) {
       return const PrivilegedInstallResult(

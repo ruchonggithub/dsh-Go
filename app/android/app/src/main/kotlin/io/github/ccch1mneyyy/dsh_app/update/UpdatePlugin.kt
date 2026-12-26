@@ -1,6 +1,7 @@
 package io.github.ccch1mneyyy.dsh_app.update
 
 import android.app.Activity
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.os.Handler
@@ -103,6 +104,10 @@ class UpdatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandl
                 val apk = apkArgument(call, result) ?: return
                 result.success(openWithSystem(apk))
             }
+            "openWithOtherInstaller" -> {
+                val apk = apkArgument(call, result) ?: return
+                result.success(openWithOtherInstaller(apk, call.argument<String>("title")))
+            }
             else -> result.notImplemented()
         }
     }
@@ -198,13 +203,29 @@ class UpdatePlugin : FlutterPlugin, ActivityAware, MethodChannel.MethodCallHandl
      * the person is asked (it reads as cancelled), while opening the file goes through.
      */
     private fun openWithSystem(apk: File): Boolean = runCatching {
+        val host = activity
+        val intent = apkViewIntent(apk)
+        if (host != null) host.startActivity(intent) else appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
+    /**
+     * Lets the person pick another on-device installer or file manager in the system chooser.
+     * The chooser receives the same temporary read grant as the direct installer handoff.
+     */
+    private fun openWithOtherInstaller(apk: File, title: String?): Boolean = runCatching {
+        val host = activity
+        val chooser = Intent.createChooser(apkViewIntent(apk), title)
+        if (host != null) host.startActivity(chooser) else appContext.startActivity(chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.isSuccess
+
+    private fun apkViewIntent(apk: File): Intent {
         val uri = FileProvider.getUriForFile(appContext, "${appContext.packageName}.files", apk)
         val intent = Intent(Intent.ACTION_VIEW)
             .setDataAndType(uri, "application/vnd.android.package-archive")
             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        val host = activity
-        if (host != null) host.startActivity(intent) else appContext.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.isSuccess
+        intent.clipData = ClipData.newRawUri("apk", uri)
+        return intent
+    }
 
     private fun apkArgument(call: MethodCall, result: MethodChannel.Result): File? {
         val path = call.argument<String>("path")

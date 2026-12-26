@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../l10n/l10n.dart';
 import '../update/checker.dart';
 import '../update/downloader.dart';
 import '../update/installer.dart';
@@ -89,6 +90,7 @@ enum UpdateProblem {
   incompatible,
   invalid,
   blocked,
+  installerUnavailable,
   installFailed,
 }
 
@@ -462,7 +464,7 @@ class AppUpdateController extends Notifier<AppUpdateState> {
     if (state.busy || state.loadingInstallStatus) return;
     if (route == UpdateInstallRoute.root && !ref.read(localRootUnlockedProvider)) return;
     state = state.copyWith(installRoute: route, privilegedErrorCode: () => null);
-    if (route != UpdateInstallRoute.system) unawaited(refreshInstallStatus());
+    if (route.isPrivileged) unawaited(refreshInstallStatus());
   }
 
   Future<void> refreshInstallStatus() async {
@@ -1134,6 +1136,18 @@ class AppUpdateController extends Notifier<AppUpdateState> {
       // against is still the one the offer on screen names.
       if (!bound()) return await conflict();
       if (effectiveRoute != UpdateInstallRoute.system) {
+        if (effectiveRoute == UpdateInstallRoute.otherInstaller) {
+          final opened = await _installer.openWithOtherInstaller(
+            apk.file.path,
+            title: appL10n.selfUpdateOtherInstallerChooserTitle,
+          );
+          if (!owns()) return;
+          if (!bound()) return await conflict();
+          if (!opened) return await fail(UpdateProblem.installerUnavailable);
+          // Another app owns the install now; DSH Go cannot observe its result.
+          state = state.copyWith(task: UpdateTaskPhase.ready, problem: () => null);
+          return;
+        }
         final versionCode = inspection.versionCode;
         if (versionCode == null || versionCode <= 0 || (state.current.build != null && versionCode <= state.current.build!)) {
           return await fail(UpdateProblem.downgrade);
@@ -1250,7 +1264,7 @@ class AppUpdateController extends Notifier<AppUpdateState> {
     if (_noticeOnly) return;
     await ready;
     if (!ref.mounted) return;
-    if (state.selfUpdate.unresolved || state.installRoute != UpdateInstallRoute.system) {
+    if (state.selfUpdate.unresolved || state.installRoute.isPrivileged) {
       if (state.selfUpdate.unresolved || state.task == UpdateTaskPhase.installing) {
         await reconcileSelfUpdate();
       } else {
@@ -1258,6 +1272,8 @@ class AppUpdateController extends Notifier<AppUpdateState> {
       }
       return;
     }
+    // The chosen external installer owns this handoff; there is no result to reconcile.
+    if (state.installRoute == UpdateInstallRoute.otherInstaller) return;
     switch (state.task) {
       case UpdateTaskPhase.needsPermission:
         try {

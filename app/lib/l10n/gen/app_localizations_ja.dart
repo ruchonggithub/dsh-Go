@@ -27495,6 +27495,19 @@ class L10nJa extends L10n {
       'システム側でインストールが終了したことを確認してから押してください。アプリ側の待機状態を解除するだけで、システムのインストールを中断したり自動再試行したりはしません。再インストール時は引き続き確認が必要です。';
 
   @override
+  String get selfUpdateOtherInstaller => 'この端末の他のインストーラー';
+
+  @override
+  String get selfUpdateOtherInstallerHint =>
+      'APK を開けるこの端末のインストーラーやファイルマネージャーがシステムから表示されます。選んだアプリでインストールします。DSH Go はインストール結果を取得せず、そのアプリとシステムのセキュリティポリシーに従います。';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => 'システムの選択画面でインストーラーを選んでください';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => 'インストーラーを選択';
+
+  @override
   String get backupRecordFailed => '復元記録をローカルに保存できませんでした。上のチャットIDを控えたうえで、重複インポートを避けるため先に対象ホストを確認してください。';
 
   @override
@@ -35740,6 +35753,16 @@ class L10nJa extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => 'インストーラーを手動で開く';
+
+  @override
+  String get updateInstallWithOtherInstaller => '他のインストーラーでインストール';
+
+  @override
+  String get updateOtherInstallerUnavailable => '他のインストーラーを開けませんでした';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage =>
+      '利用できるインストーラーの選択画面がないか、起動がブロックされました。通常のインストール、再試行、または APK のエクスポートをお試しください。';
 
   @override
   String get usageStatsTitle => '匿名の利用統計を送信';

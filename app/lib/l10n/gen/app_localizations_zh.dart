@@ -27404,6 +27404,18 @@ class L10nZh extends L10n {
   String get selfUpdateEndWaitingNote => '确认系统已经不在安装再点结束。这只是清掉等待记录，不会取消系统安装或自动重试，重装仍需系统确认。';
 
   @override
+  String get selfUpdateOtherInstaller => '其他本机安装器';
+
+  @override
+  String get selfUpdateOtherInstallerHint => '由系统列出能打开安装包的本机安装器或文件管理器；你选择其中一个来安装，DSH Go 不读取安装结果，安装仍受该安装器和系统安全策略约束。';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => '在系统选择器里选择安装器';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => '选择安装器';
+
+  @override
   String get backupRecordFailed => '本地没存下恢复记录。请记好上面的对话 ID，先去目标主机核对，别重复导入。';
 
   @override
@@ -35627,6 +35639,15 @@ class L10nZh extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => '手动打开安装程序';
+
+  @override
+  String get updateInstallWithOtherInstaller => '用其他安装器安装';
+
+  @override
+  String get updateOtherInstallerUnavailable => '没能打开其他安装器';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage => '系统没有可用的安装器选择器，或启动被拦截。可改用系统安装器、重试或导出安装包。';
 
   @override
   String get usageStatsTitle => '发送匿名使用统计';

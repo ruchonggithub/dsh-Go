@@ -50,5 +50,9 @@
     }
   },
   "selfUpdateEndWaiting": "结束本次等待",
-  "selfUpdateEndWaitingNote": "确认系统已经不在安装再点结束。这只是清掉等待记录，不会取消系统安装或自动重试，重装仍需系统确认。"
+  "selfUpdateEndWaitingNote": "确认系统已经不在安装再点结束。这只是清掉等待记录，不会取消系统安装或自动重试，重装仍需系统确认。",
+  "selfUpdateOtherInstaller": "其他本机安装器",
+  "selfUpdateOtherInstallerHint": "由系统列出能打开安装包的本机安装器或文件管理器；你选择其中一个来安装，DSH Go 不读取安装结果，安装仍受该安装器和系统安全策略约束。",
+  "selfUpdateOtherInstallerInstalling": "在系统选择器里选择安装器",
+  "selfUpdateOtherInstallerChooserTitle": "选择安装器"
 }

@@ -76,6 +76,10 @@ String formatUpdateSize(int bytes) => '${(bytes / 1024 / 1024).toStringAsFixed(1
   UpdateProblem.incompatible => (appL10n.updateIncompatible, appL10n.updateIncompatibleMessage),
   UpdateProblem.invalid => (appL10n.updatePackageCorrupt, appL10n.updatePackageCorruptMessage),
   UpdateProblem.blocked => (appL10n.updateInstallBlocked, appL10n.updateInstallBlockedMessage),
+  UpdateProblem.installerUnavailable => (
+    appL10n.updateOtherInstallerUnavailable,
+    appL10n.updateOtherInstallerUnavailableMessage,
+  ),
   UpdateProblem.installFailed => (appL10n.updateInstallIncomplete, appL10n.updateInstallIncompleteMessage),
 };
 
@@ -305,7 +309,9 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
                   if (_status(context, update) case final status?) ...[status, const SizedBox(height: 16)],
                   if (!update.desktopInstaller && !update.busy && (update.task == UpdateTaskPhase.ready ||
                       update.task == UpdateTaskPhase.needsPermission ||
-                      update.task == UpdateTaskPhase.failed && _systemInstallerHelps.contains(update.problem))) ...[
+                      update.task == UpdateTaskPhase.failed &&
+                          (_systemInstallerHelps.contains(update.problem) ||
+                              update.problem == UpdateProblem.installerUnavailable))) ...[
                     _routeControls(context, update),
                     const SizedBox(height: 16),
                   ],
@@ -371,6 +377,10 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
           decoration: InputDecoration(labelText: l10n.selfUpdateTransport),
           items: [
             DropdownMenuItem(value: UpdateInstallRoute.system, child: Text(l10n.selfUpdateSystem)),
+            DropdownMenuItem(
+              value: UpdateInstallRoute.otherInstaller,
+              child: Text(l10n.selfUpdateOtherInstaller),
+            ),
             DropdownMenuItem(value: UpdateInstallRoute.shizuku, child: Text(l10n.selfUpdateShizuku)),
             DropdownMenuItem(value: UpdateInstallRoute.adb, child: Text(l10n.selfUpdateAdb)),
             if (rootUnlocked) DropdownMenuItem(value: UpdateInstallRoute.root, child: Text(l10n.selfUpdateRoot)),
@@ -383,7 +393,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         ),
         const SizedBox(height: 8),
         Text(rootUnlocked ? l10n.selfUpdateSecurityNoteRoot : l10n.selfUpdateSecurityNote, style: small),
-        if (route != UpdateInstallRoute.system) ...[
+        if (route.isPrivileged) ...[
           const SizedBox(height: 8),
           Text(route == UpdateInstallRoute.root ? l10n.selfUpdateRootHint : l10n.selfUpdateNativeConfirm, style: small),
           if (route == UpdateInstallRoute.shizuku) ...[
@@ -431,6 +441,9 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
             onPressed: update.loadingInstallStatus ? null : () => unawaited(controller.refreshInstallStatus()),
             child: Text(l10n.selfUpdateRefresh),
           ),
+        ] else if (route == UpdateInstallRoute.otherInstaller) ...[
+          const SizedBox(height: 8),
+          Text(l10n.selfUpdateOtherInstallerHint, style: small),
         ],
       ],
     );
@@ -508,6 +521,7 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
               ? l10n.updateDesktopInstallingNote
               : switch (update.installRoute) {
                   UpdateInstallRoute.system => l10n.updateConfirmInstallNote,
+                  UpdateInstallRoute.otherInstaller => l10n.selfUpdateOtherInstallerInstalling,
                   UpdateInstallRoute.root => l10n.selfUpdateRootHint,
                   _ => l10n.selfUpdateNativeConfirm,
                 },
@@ -740,7 +754,11 @@ class _UpdateSheetState extends ConsumerState<UpdateSheet> {
         final route = _route(update);
         final unsupportedUid = route == UpdateInstallRoute.shizuku &&
             update.privilegedStatus.shizukuUid != null && update.privilegedStatus.shizukuUid != 2000;
-        final installLabel = update.desktopInstaller ? l10n.updateDesktopInstallRestart : l10n.commonInstall;
+        final installLabel = update.desktopInstaller
+            ? l10n.updateDesktopInstallRestart
+            : route == UpdateInstallRoute.otherInstaller
+            ? l10n.updateInstallWithOtherInstaller
+            : l10n.commonInstall;
         final install = pair(l10n.commonLater, close, installLabel,
           update.loadingInstallStatus || !_validPort || unsupportedUid ? null :
             () => _submitInstall(),

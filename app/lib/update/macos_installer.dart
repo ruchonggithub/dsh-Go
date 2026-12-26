@@ -138,6 +138,9 @@ class MacUpdateInstaller implements UpdateInstaller {
   @override
   Future<bool> openWithSystemInstaller(String path) => _ok('/usr/bin/open', [path]);
 
+  @override
+  Future<bool> openWithOtherInstaller(String path, {String? title}) async => false;
+
   Future<bool> _ok(String executable, List<String> arguments) async =>
       (await _run(executable, arguments)).exitCode == 0;
 

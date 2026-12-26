@@ -145,6 +145,25 @@ void main() {
     });
   }
 
+  testWidgets('other on-device installer is an explicit route that hands off without privileged status', (
+    tester,
+  ) async {
+    final update = await pump(tester, _ready());
+    await tester.tap(find.byKey(const ValueKey('update-route-system')));
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.selfUpdateOtherInstaller), findsWidgets);
+    await tester.tap(find.text(appL10n.selfUpdateOtherInstaller).last);
+    await tester.pumpAndSettle();
+    expect(find.text(appL10n.selfUpdateOtherInstallerHint), findsOneWidget);
+    expect(find.byKey(const ValueKey('update-authorize-shizuku')), findsNothing);
+    expect(update.calls, isEmpty);
+    expect(find.text(appL10n.updateInstallWithOtherInstaller), findsOneWidget);
+    await tester.ensureVisible(find.text(appL10n.updateInstallWithOtherInstaller));
+    await tester.tap(find.text(appL10n.updateInstallWithOtherInstaller));
+    await tester.pumpAndSettle();
+    expect(update.calls, ['install:otherInstaller:null']);
+  });
+
   testWidgets('unknown outcome offers only read and explicitly confirmed end-wait, never retry or fallback', (tester) async {
     final update = await pump(tester, _ready(pending: const SelfUpdatePending(
       state: SelfUpdatePendingState.unknown, backend: UpdateInstallRoute.adb, versionCode: 2, canAcknowledge: true,

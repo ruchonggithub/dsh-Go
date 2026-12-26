@@ -3,7 +3,7 @@
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
 魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
-当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-1`。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-2`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -130,6 +130,13 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 不要重新引入 `app/lib/state/entertainment_state.dart`、`entertainmentEnabledProvider`、
 `slimModePrefsProvider`、`settings-productivity`、`searchKwProductivity` 等。
 `app/lib/state/slim_mode_state.dart` 保持上游版本；`slimModeProvider` 是唯一的 slim 状态。
+
+### 2.8 更新安装路线：其他本机安装器
+
+- `app/lib/update/privileged_installer.dart`：`UpdateInstallRoute.otherInstaller` 是前端安装路线，不是特权 backend；`isPrivileged` 只包含 shizuku / adb / root，`parse` 也不接受它。
+- `app/lib/state/update_state.dart`：`install()` 对这条路线仍先校验 SHA-256、包名、签名和版本，再调用 `UpdateInstaller.openWithOtherInstaller`；不要求 DSH Go 自己的「安装未知应用」权限，不读写特权自更新 journal，失败保留 APK，返回后停在就绪态。
+- `app/android/.../update/UpdatePlugin.kt`：用 FileProvider content URI + `Intent.ACTION_VIEW`（`application/vnd.android.package-archive`）+ `FLAG_GRANT_READ_URI_PERMISSION`，经 `Intent.createChooser` 让用户选本机安装器或文件管理器；不指定第三方应用。
+- `app/lib/ui/update/update_sheet.dart`：安装路线新增「其他本机安装器」，主按钮「用其他安装器安装」；打开失败提示「没能打开其他安装器」，可重试、切换系统安装器或导出。
 
 ## 3. 合并后的验证
 

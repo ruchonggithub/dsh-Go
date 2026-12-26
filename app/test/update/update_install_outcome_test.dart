@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:dsh_app/state/update_state.dart';
 import 'package:dsh_app/update/installer.dart';
+import 'package:dsh_app/update/privileged_installer.dart';
 import 'package:dsh_app/update/update_config.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -148,5 +149,38 @@ void main() {
 
     await expectLater(opening, completion(isFalse));
     expect(installer.calls, isNot(contains('openWithSystemInstaller')));
+  });
+
+  test('other installer route verifies then opens the chooser instead of a PackageInstaller session', () async {
+    controller.selectInstallRoute(UpdateInstallRoute.otherInstaller);
+    expect(container.read(appUpdateProvider).installRoute, UpdateInstallRoute.otherInstaller);
+    await controller.install(route: UpdateInstallRoute.otherInstaller);
+    final state = container.read(appUpdateProvider);
+    expect(state.task, UpdateTaskPhase.ready);
+    expect(state.problem, isNull);
+    expect(installer.calls, containsAll(['inspect', 'openWithOtherInstaller']));
+    expect(installer.calls, isNot(contains('install')));
+    expect(installer.calls, isNot(contains('canRequestInstalls')));
+    expect(installer.otherInstallerTitle, isNotNull);
+    expect(installer.otherInstallerTitle, isNotEmpty);
+    expect(File('${directory.path}/$_name').existsSync(), isTrue);
+  });
+
+  test('other installer route keeps the APK and reports when the chooser cannot open', () async {
+    installer.otherInstallerOpens = false;
+    await controller.install(route: UpdateInstallRoute.otherInstaller);
+    final state = container.read(appUpdateProvider);
+    expect(state.task, UpdateTaskPhase.failed);
+    expect(state.problem, UpdateProblem.installerUnavailable);
+    expect(installer.calls, contains('openWithOtherInstaller'));
+    expect(installer.calls, isNot(contains('install')));
+    expect(File('${directory.path}/$_name').existsSync(), isTrue);
+  });
+
+  test('other installer route never opens for an APK that fails inspection', () async {
+    installer.inspection = const ApkInspection(valid: false);
+    await controller.install(route: UpdateInstallRoute.otherInstaller);
+    expect(container.read(appUpdateProvider).problem, UpdateProblem.invalid);
+    expect(installer.calls, isNot(contains('openWithOtherInstaller')));
   });
 }

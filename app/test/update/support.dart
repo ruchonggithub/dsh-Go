@@ -141,6 +141,18 @@ class FakeInstaller implements UpdateInstaller {
     installed.add(path);
     return systemInstallerOpens;
   }
+
+  /// What `openWithOtherInstaller` answers and the title it was given.
+  bool otherInstallerOpens = true;
+  String? otherInstallerTitle;
+
+  @override
+  Future<bool> openWithOtherInstaller(String path, {String? title}) async {
+    calls.add('openWithOtherInstaller');
+    installed.add(path);
+    otherInstallerTitle = title;
+    return otherInstallerOpens;
+  }
 }
 
 Uint8List _u64(int value) => (ByteData(8)..setUint64(0, value)).buffer.asUint8List();

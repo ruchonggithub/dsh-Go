@@ -85,5 +85,8 @@
   "updateDownloadingPercent": "다운로드 중 {percent}%",
   "updateDesktopInstallRestart": "설치 후 재시작",
   "updateDesktopInstallingNote": "설치 프로그램을 시작하고 있습니다. 업데이트가 끝나면 앱이 자동으로 다시 열립니다.",
-  "updateDesktopOpenInstaller": "설치 프로그램 직접 열기"
+  "updateDesktopOpenInstaller": "설치 프로그램 직접 열기",
+  "updateInstallWithOtherInstaller": "다른 설치 관리자로 설치",
+  "updateOtherInstallerUnavailable": "다른 설치 관리자를 열지 못했어요",
+  "updateOtherInstallerUnavailableMessage": "사용할 수 있는 설치 관리자 선택 화면이 없거나 실행이 차단됐어요. 일반 설치를 사용하거나, 다시 시도하거나, APK를 내보내 보세요."
 }

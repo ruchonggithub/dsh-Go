@@ -50,5 +50,9 @@
     }
   },
   "selfUpdateEndWaiting": "End this wait",
-  "selfUpdateEndWaitingNote": "Only end waiting once the system is done. This clears our wait state without cancelling the system install or auto-retrying; reinstalling still needs confirmation."
+  "selfUpdateEndWaitingNote": "Only end waiting once the system is done. This clears our wait state without cancelling the system install or auto-retrying; reinstalling still needs confirmation.",
+  "selfUpdateOtherInstaller": "Other on-device installer",
+  "selfUpdateOtherInstallerHint": "The system lists on-device installers or file managers that can open APKs. Pick one to install; DSH Go does not see the result, and that installer and system security rules still apply.",
+  "selfUpdateOtherInstallerInstalling": "Pick an installer in the system chooser",
+  "selfUpdateOtherInstallerChooserTitle": "Choose installer"
 }

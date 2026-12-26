@@ -29856,6 +29856,19 @@ class L10nRu extends L10n {
       'Нажимайте только после завершения работы системного установщика. Это сбросит статус ожидания, но не отменит установку и не запустит повтор; для новой установки потребуется подтверждение.';
 
   @override
+  String get selfUpdateOtherInstaller => 'Другой установщик на устройстве';
+
+  @override
+  String get selfUpdateOtherInstallerHint =>
+      'Система покажет установщики и файловые менеджеры на устройстве, которые умеют открывать APK. Выберите приложение для установки; DSH Go не увидит результат, а выбранное приложение и системные правила безопасности продолжат действовать.';
+
+  @override
+  String get selfUpdateOtherInstallerInstalling => 'Выберите установщик в системном окне';
+
+  @override
+  String get selfUpdateOtherInstallerChooserTitle => 'Выберите установщик';
+
+  @override
   String get backupRecordFailed =>
       'Не удалось сохранить запись о восстановлении локально. Запишите ID чата выше и проверьте целевой хост — не импортируйте повторно.';
 
@@ -38769,6 +38782,16 @@ class L10nRu extends L10n {
 
   @override
   String get updateDesktopOpenInstaller => 'Открыть установщик вручную';
+
+  @override
+  String get updateInstallWithOtherInstaller => 'Установить другим установщиком';
+
+  @override
+  String get updateOtherInstallerUnavailable => 'Не удалось открыть другой установщик';
+
+  @override
+  String get updateOtherInstallerUnavailableMessage =>
+      'В системе нет доступного выбора установщика или запуск был заблокирован. Попробуйте обычную установку, повторите попытку или экспортируйте APK.';
 
   @override
   String get usageStatsTitle => 'Отправлять анонимную статистику';

@@ -50165,6 +50165,30 @@ abstract class L10n {
   /// **'确认系统已经不在安装再点结束。这只是清掉等待记录，不会取消系统安装或自动重试，重装仍需系统确认。'**
   String get selfUpdateEndWaitingNote;
 
+  /// No description provided for @selfUpdateOtherInstaller.
+  ///
+  /// In zh, this message translates to:
+  /// **'其他本机安装器'**
+  String get selfUpdateOtherInstaller;
+
+  /// No description provided for @selfUpdateOtherInstallerHint.
+  ///
+  /// In zh, this message translates to:
+  /// **'由系统列出能打开安装包的本机安装器或文件管理器；你选择其中一个来安装，DSH Go 不读取安装结果，安装仍受该安装器和系统安全策略约束。'**
+  String get selfUpdateOtherInstallerHint;
+
+  /// No description provided for @selfUpdateOtherInstallerInstalling.
+  ///
+  /// In zh, this message translates to:
+  /// **'在系统选择器里选择安装器'**
+  String get selfUpdateOtherInstallerInstalling;
+
+  /// No description provided for @selfUpdateOtherInstallerChooserTitle.
+  ///
+  /// In zh, this message translates to:
+  /// **'选择安装器'**
+  String get selfUpdateOtherInstallerChooserTitle;
+
   /// No description provided for @backupRecordFailed.
   ///
   /// In zh, this message translates to:
@@ -65152,6 +65176,24 @@ abstract class L10n {
   /// In zh, this message translates to:
   /// **'手动打开安装程序'**
   String get updateDesktopOpenInstaller;
+
+  /// No description provided for @updateInstallWithOtherInstaller.
+  ///
+  /// In zh, this message translates to:
+  /// **'用其他安装器安装'**
+  String get updateInstallWithOtherInstaller;
+
+  /// No description provided for @updateOtherInstallerUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'没能打开其他安装器'**
+  String get updateOtherInstallerUnavailable;
+
+  /// No description provided for @updateOtherInstallerUnavailableMessage.
+  ///
+  /// In zh, this message translates to:
+  /// **'系统没有可用的安装器选择器，或启动被拦截。可改用系统安装器、重试或导出安装包。'**
+  String get updateOtherInstallerUnavailableMessage;
 
   /// No description provided for @usageStatsTitle.
   ///

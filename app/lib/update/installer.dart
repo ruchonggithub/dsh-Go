@@ -137,6 +137,10 @@ abstract interface class UpdateInstaller {
 
   /// Opens the package in the system's own installer; false when it couldn't.
   Future<bool> openWithSystemInstaller(String path);
+
+  /// Opens the system chooser so the APK can be installed by another on-device
+  /// installer or file manager. False when no chooser could be opened.
+  Future<bool> openWithOtherInstaller(String path, {String? title});
 }
 
 class ChannelUpdateInstaller implements UpdateInstaller {
@@ -165,4 +169,8 @@ class ChannelUpdateInstaller implements UpdateInstaller {
   @override
   Future<bool> openWithSystemInstaller(String path) async =>
       await _channel.invokeMethod<bool>('openWithSystem', {'path': path}) ?? false;
+
+  @override
+  Future<bool> openWithOtherInstaller(String path, {String? title}) async =>
+      await _channel.invokeMethod<bool>('openWithOtherInstaller', {'path': path, 'title': title}) ?? false;
 }

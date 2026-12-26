@@ -245,7 +245,7 @@ void main() {
     });
 
     test('an offline automatic check does not offer the cached release as a fresh result', () async {
-      SharedPreferences.setMockInitialValues({'update_latest': jsonEncode(_release())});
+      SharedPreferences.setMockInitialValues({'update:ruchonggithub/dsh-Go:latest': jsonEncode(_release())});
       final c = container();
       final controller = await ready(c);
       expect(await controller.autoCheckIfDue(), isFalse);

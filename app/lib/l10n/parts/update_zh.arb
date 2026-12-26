@@ -165,5 +165,8 @@
   },
   "updateDesktopInstallRestart": "安装并重启",
   "updateDesktopInstallingNote": "正在启动安装程序，应用将自动关闭并在更新完成后重新打开。",
-  "updateDesktopOpenInstaller": "手动打开安装程序"
+  "updateDesktopOpenInstaller": "手动打开安装程序",
+  "updateInstallWithOtherInstaller": "用其他安装器安装",
+  "updateOtherInstallerUnavailable": "没能打开其他安装器",
+  "updateOtherInstallerUnavailableMessage": "系统没有可用的安装器选择器，或启动被拦截。可改用系统安装器、重试或导出安装包。"
 }

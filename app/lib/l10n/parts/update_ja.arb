@@ -85,5 +85,8 @@
   "updateDownloadingPercent": "ダウンロード中 {percent}%",
   "updateDesktopInstallRestart": "インストールして再起動",
   "updateDesktopInstallingNote": "インストーラーを起動しています。更新完了後にアプリは自動で再起動します。",
-  "updateDesktopOpenInstaller": "インストーラーを手動で開く"
+  "updateDesktopOpenInstaller": "インストーラーを手動で開く",
+  "updateInstallWithOtherInstaller": "他のインストーラーでインストール",
+  "updateOtherInstallerUnavailable": "他のインストーラーを開けませんでした",
+  "updateOtherInstallerUnavailableMessage": "利用できるインストーラーの選択画面がないか、起動がブロックされました。通常のインストール、再試行、または APK のエクスポートをお試しください。"
 }
