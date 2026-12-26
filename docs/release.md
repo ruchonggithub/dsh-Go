@@ -6,6 +6,8 @@ App 以 APK 分发、不上商店，更新靠 App 自己查 GitHub Releases、�
 
 ## 本 fork 的发版约定
 
+> 同步上游、合并魔改分支、验证与升版的完整流程见 [fork-maintenance.md](fork-maintenance.md)。
+
 每次正式打包交付，都在 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go/releases) 发一个 GitHub Release。下文的 R2、下载桶和内测通道是上游流程，本 fork 不部署到那些地址。
 
 - 提升 fork 的版本名，用同一套发布密钥构建 ARM64；确认包名、架构、递增构建号和签名后，再发布。
@@ -413,7 +415,7 @@ App 的签名预检认 lineage：新包的签名历史里含已装版本的签�
 
 本仓库的 Windows 构建（`dsh-go-build/build-apk-windows.ps1`）固定使用一把长期发布密钥，缺配置直接报错，不再回落到 debug 签名；构建完成还会校验 APK 证书指纹。
 
-- 密钥库：`F:\work\workspace\ruchong\ai\deepseek-harness\dsh-go-build\signing\fork-release.jks`
+- 密钥库：与仓库同级的 `dsh-go-build/signing/fork-release.jks`（本机在 `F:\work\workspace\ruchong\ai\deepseek-harness\dsh-go-build\signing\`；不进 git，换机需安全复制）
 - 口令与说明：同目录的 `credentials.txt`、`signing/README.md`（均不在 git 内，勿提交）
 - 配置：`app/android/key.properties`（git 忽略）指向该密钥，alias `dsh`
 - 证书 SHA-256：`EB:64:4F:41:68:09:63:16:7E:20:03:F1:8E:E1:7A:79:15:E7:82:9A:78:23:54:49:40:63:9C:75:AE:D4:4C:F0`

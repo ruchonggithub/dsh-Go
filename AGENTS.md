@@ -40,3 +40,9 @@ dsh-Go：Flutter UI + Dart 客户端 + 补丁 DSH 引擎；Android(PRoot/Kotlin)
 ## 技能
 
 [pr](.agents/skills/pr/SKILL.md) · [review](.agents/skills/review/SKILL.md) · [flutter-motion](.agents/skills/flutter-motion/SKILL.md) · [bug](.agents/skills/bug/SKILL.md) · [audit](.agents/skills/audit/SKILL.md) · [vuln-check](.agents/skills/vuln-check/SKILL.md)（`CLAUDE.md` 软链指向此文件）
+
+## 本 fork 维护
+
+- 魔改分支：`feature/multi-relay-servers`（保留，不删）。
+- 同步上游、合并魔改分支、验证、升版本、长期签名打包与发布流程：见 `docs/fork-maintenance.md`。
+- 「生产力模式」已移除，只用官方精简模式；其余必保魔改（多账号 DSH Remote、local DSH 开关、更新通道、自签证书信任等）见该文档第 2 节。

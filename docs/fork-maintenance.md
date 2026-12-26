@@ -1,0 +1,258 @@
+# 本 fork 维护：同步上游、合并魔改分支、验证与发版
+
+本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
+上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
+魔改分支是 **`feature/multi-relay-servers`**，保留不删；`main` 不承载 fork 改动，也不往 upstream 推。
+当前基线：上游 `f6dbab98f`（2.0.0），fork `0546db2df`（2.0.0-4）。
+
+本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
+「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
+发版约定、签名和证书细则另见 [release.md](release.md) 的「本 fork 的发版约定」
+「本 fork 的长期签名」「自建 DSH Remote 服务器的 HTTPS 证书」三节；仓库规则见 `AGENTS.md`。
+
+## 1. 拉取上游并合并
+
+```bash
+cd <repo>
+git status --short                 # 必须干净
+git switch feature/multi-relay-servers
+git tag "backup-before-upstream-$(date +%Y%m%d)"   # 记录合并前状态
+
+git remote add upstream https://github.com/ccch1mneyyy/dsh-Go.git 2>/dev/null || true
+git fetch upstream main
+# 直连 GitHub 经常很慢/挂；可用镜像：
+# git fetch --no-tags "https://gh-proxy.com/https://github.com/ccch1mneyyy/dsh-Go" \
+#   "+refs/heads/main:refs/remotes/upstream/main"
+
+git log --oneline HEAD..upstream/main
+git diff --stat HEAD...upstream/main
+git merge upstream/main --no-edit
+```
+
+冲突时用 `git status` 看清单，逐个文件读双方内容后手工合并，**不要整文件取 theirs/ours 或 `-X theirs`**：
+通常以上游的新结构为底，再把本 fork 的行为嵌回去。解决后显式
+`git add <path>`，再 `git commit`（保留合并提交）。放弃本次合并用 `git merge --abort`。
+
+上一次 2.0.0 合并的 10 个冲突文件（供预判，不代表每次都会冲）：
+
+```
+app/lib/app.dart
+app/lib/state/app_info.dart
+app/lib/ui/remote/host_switcher.dart
+app/lib/ui/settings/quick_panel_items_sheet.dart
+app/lib/ui/settings/settings_screen.dart
+app/lib/ui/shell/home_shell.dart
+app/lib/ui/shell/root_gate.dart
+app/lib/ui/web/dsh_web_launcher.dart
+app/lib/ui/web/web_home.dart
+app/pubspec.yaml
+```
+
+合并后查看 fork 相对上游还剩哪些差异，并对照下一节逐项确认：
+
+```bash
+git diff --name-only upstream/main HEAD | head -120
+git log --oneline --first-parent upstream/main..HEAD
+```
+
+## 2. 必须保留的魔改（合并时逐项检查）
+
+完整真源是 `git diff upstream/main HEAD`；下面按主题列出上次 2.0.0 合并后确认过的落点。
+上游改了同名的文件时，优先保留这些行为，哪怕代码形态需要重写。
+
+### 2.1 DSH Remote 多账号 / 多服务器
+
+- 一个服务器可存多个账号、凭据按账号隔离、切换账号会重新连接对应主机；
+  `app/lib/state/hosts_state.dart`（`relayScopedBackendProvider`、`accountKey`、`relaySelectionProvider` 等）、
+  `app/lib/state/relay_server_entry.dart`。
+- 远程主机页：`app/lib/ui/remote/remote_screen.dart`（登录卡片要有「添加服务器」入口，即便没选服务器；
+  有账号时要有「重新登录 / 自建服务器邮箱登录」等入口）、`relay_login_sheet.dart`、`host_switcher.dart`。
+- `packages/dsh_remote/lib/src/account/remote_account.dart`、`server_api.dart` 里的 fork 改动
+  （账号作用域、HTTP 支持等）也要保留。
+- 相关测试：`app/test/remote/relay_account_switch_test.dart`、`relay_saved_accounts_ui_test.dart`、
+  `relay_servers_test.dart`、`remote_account_switch_ui_test.dart`、`relay_backend_test.dart` 等。
+
+### 2.2 local DSH 开关（本机引擎默认关闭）
+
+`app/lib/state/settings_state.dart`（`localDshEnabled` 默认 false）、
+`settings_screen.dart`（`settings-local-dsh` 开关、`hasHost` 分支）、
+`settings/index/settings_pages.dart`、`settings/search/settings_search_page.dart`、
+`state/quick_panel_state.dart`（`visibleQuickPanelProvider`）、
+`runtime/runtime_state.dart`、`state/connection_state.dart`、`ui/remote/host_switcher.dart`、
+`ui/web/dsh_web_launcher.dart`、`ui/shell/home_shell.dart`、`ui/onboarding/local_install.dart`、
+`ui/safe_mode/safe_mode_notice_listener.dart`、`ui/settings/diagnostics_page.dart` 等。
+关闭它时隐藏本机入口/本机相关设置，已存的选择不改写。
+
+### 2.3 更新通道、链接与版本
+
+- `app/lib/state/app_info.dart`：`repository = 'ruchonggithub/dsh-Go'`、
+  `upstreamRepository = 'ccch1mneyyy/dsh-go'`、`forkAuthor` 等 fork 字段。
+- `app/lib/update/update_config.dart`：`updateRepo = AppInfo.repository`；
+  fork 默认关闭官方下载源/Beta/加速镜像（通过 `projectUpdateHostsEnabled`）。
+- `app/lib/links/removed_links.dart`：`forumEnabled = false`、`workshopEnabled = false`、
+  `projectUpdateHostsEnabled = false`、`hostedRelayServerEnabled = false`、`usageStatsEnabled = true`。
+- 不内置默认托管服务器：`hostedRelayServerEnabled` 为 false 时 `hosts_state.dart` /
+  `relay_server_entry.dart` 不给默认服务器。
+- `app/lib/state/community_state.dart` 的 feed 源用上游仓库地址，别改回 `updateRepo`。
+- 更新测试与 fixture：`app/test/update/*`、`tooling/release_assets.py`、`runtime/build-runtime.sh`。
+
+### 2.4 fork 关于页与署名
+
+`app/lib/state/app_info.dart`（`forkAuthor`、`repository` 等）、
+`app/lib/ui/settings/about_page.dart`、`app/lib/ui/settings/index/spots.dart`
+（`forkRepository`、`forkAuthor`、`localDsh` 等 fork spot）、
+l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescription` /
+`hubAboutAcknowledgements` 等条目。
+
+### 2.5 自签服务端证书信任（HTTPS）
+
+- `app/lib/remote/relay/relay_server_trust.dart`：内嵌 `app.home.ruchong.icu` 的自签证书 PEM，
+  按精确 DER 固定；只接受这一张证书。
+- `app/lib/remote/relay/dsh_remote_backend.dart` 创建 `remote.RemoteAccount` 时必须把
+  `httpClient: trustedRelayHttpClient` 和 `socketConnector: connectTrustedRelaySocket` 传进去
+  （以及多账号的 `accountKey`）。否则 dart:io 的 HTTPS/WebSocket 会不认自签证书。
+- `app/android/app/src/main/res/raw/dsh_local_ca.crt`、`res/xml/network_security_config.xml`
+  （`app.home.ruchong.icu`、`home.ruchong.icu`）。
+- 测试：`app/test/remote/relay_server_trust_test.dart`。
+- 证书 SHA-256：`16CB23C6856694C4A2C894286E64BCF249EB1A28CFF58702E1693CDFEDA48CA8`；
+  服务器换证书时要同步换 PEM 与 raw 文件再重编。
+
+### 2.6 构建环境
+
+- `app/android/gradle/wrapper/gradle-wrapper.properties` 在当前这台机器指向本地
+  `cache/gradle-9.3.1-all.zip`（上游腾讯镜像在本机截断）。**换机后要改成新机器有效的
+  Gradle 9.3.1 地址**，否则构建会卡在 wrapper 下载。
+- 长期签名与 build 脚本的文档见 `docs/release.md`；密钥库本身在 git 外（见第 5 节）。
+
+### 2.7 不要恢复「生产力模式」
+
+该开关已经按用户要求移除（2026-12）：只用官方精简模式（设置 › 界面 › 精简模式）。
+不要重新引入 `app/lib/state/entertainment_state.dart`、`entertainmentEnabledProvider`、
+`slimModePrefsProvider`、`settings-productivity`、`searchKwProductivity` 等。
+`app/lib/state/slim_mode_state.dart` 保持上游版本；`slimModeProvider` 是唯一的 slim 状态。
+
+## 3. 合并后的验证
+
+```bash
+cd app
+flutter analyze --no-fatal-infos
+```
+
+如果报 `Building with plugins requires symlink support`，这是本机 Flutter 在插件列表刚变化
+（升级依赖/改 pubspec 版本后第一次运行）时的已知现象：**再跑一次**即可，不用开 Windows 开发者模式。
+
+跑相关测试（按改动面增减）：
+
+```bash
+flutter test \
+  test/modes/slim_mode_test.dart test/modes/mode_switch_test.dart \
+  test/remote/relay_server_trust_test.dart test/remote/relay_account_switch_test.dart \
+  test/remote/relay_servers_test.dart test/remote/remote_account_switch_ui_test.dart \
+  test/remote/relay_credit_test.dart \
+  test/settings/about_page_test.dart test/settings/index/index_sync_test.dart \
+  test/settings/search/settings_search_test.dart
+```
+
+已知既有失败（与本次改动无关，换机后也可能因环境不同）：
+`local_dsh_switch_test.dart` 2 项、`settings_hub_geometry_test.dart` 1 项；
+更大的 remote/settings 套件在合并上游前就有一批旧失败。要判断「是不是本次合并引入」，
+用旧 commit 建临时 worktree 跑同一组测试对比（记得跑完 `git worktree remove --force`）：
+
+```bash
+git worktree add ../_base_check backup-before-upstream-2
+cd ../_base_check/app && flutter pub get && flutter test <同样的文件>
+```
+
+文档/生成物：
+
+```bash
+# l10n：改 parts（*_zh.arb / *_en.arb）后跑生成器，不要手改 app/lib/l10n/gen
+python3 app/tool/l10n_merge.py --check
+python3 app/tool/l10n_merge.py
+python3 tooling/check_docs_hygiene.py
+```
+
+本机没有系统 Python 时用打包的 `python.exe`
+（`C:\Users\<用户>\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\python\python.exe`）。
+若改了 `docs/guide/`，另按 AGENTS 跑 `app/tool/guide_sync.py`。提交只暂存明确路径，
+不要 `git add .`/`-A`；本仓库 Windows 工作区是 CRLF，脚本改文件时注意保留原行尾。
+
+## 4. 升版本与打包
+
+版本规则：`<上游版本>-<fork 内序号>`，例如 `2.0.0-4`。上游升版本后序号重置为 `-1`。
+两处都要改，保持 `+1` 占位一致：
+
+```text
+app/pubspec.yaml                  version: 2.0.0-5+1
+app/lib/state/app_info.dart       defaultValue: '2.0.0-5+1'
+```
+
+构建需要（换机时按实际位置改路径）：
+
+- Flutter、JDK 17、Android SDK 36、build-tools 36.0.0；本机根在 `F:\work\env\sdk`。
+- 预先建好的 runtime bundle：`runtime/out/arm64-v8a/assets/runtime/manifest.json`
+  （`runtime/out` 不在 git；没有就先按 `runtime/build-runtime.sh` 的说明构建）。
+- 长期发布密钥：`<workspace>/dsh-go-build/signing/fork-release.jks` 与 `credentials.txt`
+  （不在 git，必须从旧机器安全复制；指纹 `EB:64:4F:41:…:D4:4C:F0`，alias `dsh`）。
+- `app/android/key.properties`（被 git 忽略），内容：
+
+  ```properties
+  storeFile=<绝对路径>/signing/fork-release.jks
+  storePassword=<见 credentials.txt>
+  keyAlias=dsh
+  keyPassword=<见 credentials.txt>
+  ```
+
+- Windows 构建脚本：`<workspace>/dsh-go-build/build-apk-windows.ps1`（**不在 git 材料里**，
+  从旧机器整个 `dsh-go-build` 目录带过来，或照它做等价的环境变量 + `flutter build` 调用）。
+  它做三件事：缺 `key.properties`/keystore 直接报错；调用
+  `flutter build apk --release --flavor arm64 --target-platform android-arm64 --build-name <ver>
+  --build-number <yyyymmddhhmm> --dart-define=DSH_APP_VERSION=<ver>+<build>`
+  （`build-number` 用 UTC+8 的 `年份-2026` 那套公式）；构建后用 `apksigner` 比对证书指纹。
+- 构建：`powershell -ExecutionPolicy Bypass -File <workspace>\dsh-go-build\build-apk-windows.ps1 -SkipPubGet`
+  （首次没有 pub 缓存就去掉 `-SkipPubGet`；若报 symlink support，再跑一次）。
+- 产物：`app/build/app/outputs/flutter-apk/app-arm64-release.apk`。
+
+验证（预期 versionName `2.0.0-5`、arm64、证书指纹为长期密钥）：
+
+```bash
+aapt2 dump badging <apk> | findstr /C:"package:" /C:"native-code"
+apksigner verify --print-certs <apk>
+```
+
+同时核对包里的 `raw/dsh_local_ca` 是那张自签证书（SHA-256 `109ce0e9…a1793a7`）。
+把 APK 复制到 `dsh-go-build/dist/DSHGo-<版本>-arm64.apk`，更新 `SHA256SUMS` 与
+`README-交付说明.txt`（含签名/证书指纹、变更内容、测试结果）。
+
+## 5. 推送与发布
+
+代码与文档只有 push 之后，另一台电脑才拉得到：
+
+```bash
+git push origin feature/multi-relay-servers
+# 发版时：打 tag（v+版本名），把它和更新产物一起发到 GitHub Release
+git tag v2.0.0-5 <commit>
+git push origin v2.0.0-5
+```
+
+按 `docs/release.md` 的「本 fork 的发版约定」：GitHub Release 用 `v<版本名>` 标签，设 Latest，
+上传按约定的 `dsh-go-<版本>-arm64.apk`、`update.json`、`SHA256SUMS`（三者缺一不可；
+`update.json` 由 `tooling/release_assets.py` 生成，不要手写）。只在分支上 push 不会让 App 收到更新。
+
+**截至 2026-12-26 落盘时，本轮 2.0.0-4 尚未 push，也没有 GitHub Release**：
+`origin/feature/multi-relay-servers` 仍是 `e3cad441`（v1.2.0-13 时代），远端最新 Release 仍是 v1.2.0-13。
+换机前先确认已 push、已发版，否则另一台电脑 clone 到的还是旧代码。
+
+## 6. 换机后 git 里拿不到、必须另外带的东西
+
+| 东西 | 位置（旧机器） | 说明 |
+|---|---|---|
+| 长期签名密钥库 + 口令 | `dsh-go-build/signing/fork-release.jks`、`credentials.txt` | **绝不入 git**；用加密/离线方式转交。丢了就只能卸载重装，不能覆盖升级 |
+| Windows 构建脚本 | `dsh-go-build/build-apk-windows.ps1` | 不在 git；里面的绝对路径要按新机器改 |
+| 本机 `key.properties` | `dsh-go/app/android/key.properties` | git 忽略；按第 4 节重建 |
+| runtime bundle | `dsh-go/runtime/out/arm64-v8a/…` | git 忽略；没有就用 `runtime/build-runtime.sh` 重建 |
+| SDK / Flutter / JDK / Gradle 缓存 | 旧机器 `F:\work\env\sdk`、`dsh-go-build/cache` | 按新机器路径重装，并改 wrapper 的 `distributionUrl` |
+| 交付物 | `dsh-go-build/dist/` | 可由源码重编；或整夹复制 |
+
+只 clone GitHub 仓库 + 一个 AI 还不够：它还需要上面这些**非 git 文件**（尤其是长期签名密钥），
+以及一份能用的 Flutter/JDK/Android SDK 环境。拿到之后，按本文 1→4 节即可完整重复本轮做的事。
