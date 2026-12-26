@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../../l10n/l10n.dart';
 import '../../ui/common/app_dialog.dart';
 import '../../ui/theme/theme.dart';
+import '../platform.dart' show desktopUsesMeta;
 import 'desktop_bits.dart';
 import 'desktop_layout_state.dart';
 import 'desktop_title_bar.dart';
@@ -42,6 +43,13 @@ class _Back extends Intent {
 
 class _Help extends Intent {
   const _Help();
+}
+
+class _Shortcut<T extends Intent> extends CallbackAction<T> {
+  _Shortcut({required super.onInvoke});
+
+  @override
+  bool isEnabled(T intent) => !desktopImeComposing();
 }
 
 class _BackAction extends Action<_Back> {
@@ -119,19 +127,22 @@ class _DesktopShortcutsState extends State<DesktopShortcuts> {
         commandKey(LogicalKeyboardKey.comma): const _Settings(),
         commandKey(LogicalKeyboardKey.slash): const _Help(),
         const SingleActivator(LogicalKeyboardKey.escape): const _Back(fromEscape: true),
-        const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): const _Back(),
-        if (desktopUsesMeta) const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true): const _Back(),
+        // ⌥← moves by a word in a Mac's text fields.
+        if (desktopUsesMeta)
+          const SingleActivator(LogicalKeyboardKey.bracketLeft, meta: true): const _Back()
+        else
+          const SingleActivator(LogicalKeyboardKey.arrowLeft, alt: true): const _Back(),
         const SingleActivator(LogicalKeyboardKey.browserBack): const _Back(),
       },
       child: Actions(
         actions: {
-          _Search: CallbackAction<_Search>(onInvoke: (_) => widget.onSearch()),
-          _NewChat: CallbackAction<_NewChat>(onInvoke: (_) => widget.onNewChat()),
-          _Section: CallbackAction<_Section>(onInvoke: (intent) => widget.onSection(intent.section)),
-          _Fold: CallbackAction<_Fold>(onInvoke: (_) => widget.onFold()),
-          _Settings: CallbackAction<_Settings>(onInvoke: (_) => widget.onSettings()),
+          _Search: _Shortcut<_Search>(onInvoke: (_) => widget.onSearch()),
+          _NewChat: _Shortcut<_NewChat>(onInvoke: (_) => widget.onNewChat()),
+          _Section: _Shortcut<_Section>(onInvoke: (intent) => widget.onSection(intent.section)),
+          _Fold: _Shortcut<_Fold>(onInvoke: (_) => widget.onFold()),
+          _Settings: _Shortcut<_Settings>(onInvoke: (_) => widget.onSettings()),
           _Back: _BackAction(widget.onBack),
-          _Help: CallbackAction<_Help>(onInvoke: (_) => showDesktopShortcuts(context)),
+          _Help: _Shortcut<_Help>(onInvoke: (_) => showDesktopShortcuts(context)),
         },
         child: widget.child,
       ),
@@ -160,6 +171,7 @@ class _ShortcutSheet extends StatelessWidget {
       (l10n.desktopKeyBack, [['Esc'], backAlt]),
       (l10n.desktopKeySend, [['Enter']]),
       (l10n.desktopKeyNewLine, [['Shift', 'Enter']]),
+      (l10n.desktopKeyPasteAttachment, [[mod, 'V']]),
       (l10n.desktopKeyHelp, [[mod, '/']]),
     ];
     return Dialog(

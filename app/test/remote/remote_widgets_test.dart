@@ -391,6 +391,54 @@ void main() {
     await tester.pump();
     expect(c.read(activeHostProvider), HostRef.local);
   });
+
+  testWidgets('offline relay host exposes remove button, confirms, and revokes membership', (tester) async {
+    relay.hosts = [
+      const RelayHost(id: 'mac', name: '家里的 Mac', online: true, platform: 'darwin'),
+      const RelayHost(id: 'stale-nas', name: '旧 NAS', online: false, platform: 'linux'),
+    ];
+    await pump(tester, const RemoteScreen());
+    await frames(tester, 3);
+
+    // Online host has no remove button; offline host shows one aligned cleanly on the row.
+    expect(find.byKey(const ValueKey('remote-remove-mac')), findsNothing);
+    expect(find.byKey(const ValueKey('remote-remove-stale-nas')), findsOneWidget);
+    final onlineRect = tester.getRect(find.byKey(const ValueKey('remote-status-mac')));
+    final offlineRect = tester.getRect(find.byKey(const ValueKey('remote-status-stale-nas')));
+    expect(onlineRect.right, closeTo(offlineRect.right, 0.1));
+
+    await tester.tap(find.byKey(const ValueKey('remote-remove-stale-nas')));
+    await frames(tester, 3);
+    expect(find.text('移除「旧 NAS」？'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(FilledButton, '移除'));
+    await frames(tester, 4);
+    expect(relay.removedHosts, ['stale-nas']);
+    expect(find.byKey(const ValueKey('remote-row-stale-nas')), findsNothing);
+    expect(find.text('已移除「旧 NAS」'), findsOneWidget);
+  });
+
+  testWidgets('offline relay host removal surfaces unsupported server error with web console shortcut', (
+    tester,
+  ) async {
+    relay.hosts = [const RelayHost(id: 'stale-nas', name: '旧 NAS', online: false, platform: 'linux')];
+    relay.removeError = const HostLinkError(
+      HostLinkErrorKind.unavailable,
+      '当前服务器暂不支持直接移除设备，请前往网页控制台管理',
+    );
+    await pump(tester, const RemoteScreen());
+    await frames(tester, 3);
+
+    await tester.tap(find.byKey(const ValueKey('remote-remove-stale-nas')));
+    await frames(tester, 3);
+    await tester.tap(find.widgetWithText(FilledButton, '移除'));
+    await frames(tester, 4);
+
+    // Host stays listed when server refuses; error snackbar offers Web Console shortcut.
+    expect(find.byKey(const ValueKey('remote-row-stale-nas')), findsOneWidget);
+    expect(find.text('当前服务器暂不支持直接移除设备，请前往网页控制台管理'), findsOneWidget);
+    expect(find.text('网页控制台'), findsOneWidget);
+  });
 }
 
 class _Launcher extends StatelessWidget {

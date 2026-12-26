@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../desktop/platform.dart';
 import '../../desktop/ui/desktop_bits.dart';
+import '../../desktop/ui/desktop_layout_state.dart' show desktopFirstRunDoneProvider;
 import '../../desktop/window.dart';
 import '../../l10n/l10n.dart';
 import '../../runtime/local_footprint.dart';
@@ -48,6 +49,7 @@ import '../onboarding/api_key_page.dart' show maskApiKey;
 import '../pets/pet_settings_page.dart';
 import '../phone/phone_control_screen.dart';
 import '../phone/system_actions_page.dart';
+import '../plugins/native/native_settings_items.dart';
 import '../plugins/plugins_screen.dart';
 import '../plugins/seats/plugin_settings_tiles.dart';
 import '../plugins/seats/seat_probe.dart';
@@ -72,6 +74,7 @@ import 'notification_settings.dart';
 import 'performance_page.dart';
 import 'personalization_page.dart';
 import 'privacy_page.dart';
+import 'index/spot_anchor.dart' show SpotFocus;
 import 'search/settings_search_page.dart';
 import 'settings_widgets.dart';
 import 'system_access_page.dart';
@@ -93,7 +96,22 @@ abstract final class SettingsHues {
 /// where it stands; nothing here loosens a safeguard or deletes anything:
 /// those live on their own pages.
 class SettingsScreen extends ConsumerWidget {
-  const SettingsScreen({super.key});
+  const SettingsScreen({super.key, this.initialSection});
+
+  /// Optional settings section id (`ai`, `abilities`, `appearance`, `general`,
+  /// `hosts`, `help`, `plugins`) to scroll into view via [SpotFocus] on open.
+  final String? initialSection;
+
+  static String? _sectionSpotId(String? section) => switch (section) {
+    'ai' => SettingsIndex.entry(SettingsPageId.models).id,
+    'abilities' => SettingsIndex.entry(SettingsPageId.webSearch).id,
+    'appearance' => SettingsIndex.entry(SettingsPageId.appearance).id,
+    'general' => SettingsIndex.entry(SettingsPageId.interface).id,
+    'hosts' => SettingsIndex.entry(SettingsPageId.remote).id,
+    'help' => SettingsIndex.entry(SettingsPageId.diagnostics).id,
+    'plugins' => SettingsIndex.entry(SettingsPageId.plugins).id,
+    _ => null,
+  };
 
   void _push(BuildContext context, Widget page) =>
       Navigator.of(context).push(MaterialPageRoute<void>(builder: (_) => page));
@@ -116,10 +134,11 @@ class SettingsScreen extends ConsumerWidget {
     final l10n = context.l10n;
     final settings = ref.watch(settingsProvider);
     final localDsh = settings.localDshEnabled;
-    final engine = localDsh ? EngineStatusView.of(ref.watch(localRuntimeProvider)) : null;
+    final desktop = isDesktop;
+    final runtime = desktop || !localDsh ? null : ref.watch(localRuntimeProvider);
+    final engine = runtime == null ? null : EngineStatusView.of(runtime);
     final colors = DshColors.of(context);
     final notifier = ref.read(settingsProvider.notifier);
-    final desktop = isDesktop;
     final android = !desktop && ref.watch(androidSystemFeaturesProvider);
     final ios = !desktop && ref.watch(operatingSystemProvider) == 'ios';
     final uiMode = ref.watch(uiModeProvider.select((s) => s.mode));
@@ -216,6 +235,7 @@ class SettingsScreen extends ConsumerWidget {
               value: text(prefs),
               onTap: () => _push(context, const PersonalizationPage()),
             ),
+            ...nativeSettingsItems(context, ref, groups: const ['ai'], tint: SettingsHues.ai),
           ],
         ),
         if (hasHost)
@@ -241,6 +261,7 @@ class SettingsScreen extends ConsumerWidget {
                   ),
                   onTap: () => _push(context, const SystemActionsPage()),
                 ),
+            if (!desktop) ...nativeSettingsItems(context, ref, groups: const ['phone'], tint: SettingsHues.abilities),
             SettingsTile(
               icon: AppIcons.webSearch,
               tint: SettingsHues.abilities,
@@ -270,6 +291,12 @@ class SettingsScreen extends ConsumerWidget {
             ),
             // The plugins' own settings sections, when the host has any.
             ...pluginSettingsTiles(ref, tint: SettingsHues.abilities),
+            ...nativeSettingsItems(
+              context,
+              ref,
+              groups: desktop ? const ['plugins', 'phone'] : const ['plugins'],
+              tint: SettingsHues.abilities,
+            ),
           ],
         ),
         SettingsSection(
@@ -284,8 +311,8 @@ class SettingsScreen extends ConsumerWidget {
               value: settings.foldCompletedTurns,
               onChanged: (v) => unawaited(notifier.setFoldCompletedTurns(v)),
             ),
-            if (slim.shows(SlimFeature.pets))
-              const PetEntryTile(tint: SettingsHues.appearance),
+            if (slim.shows(SlimFeature.pets)) const PetEntryTile(tint: SettingsHues.appearance),
+            ...nativeSettingsItems(context, ref, groups: const ['appearance'], tint: SettingsHues.appearance),
           ],
         ),
         SettingsSection(
@@ -302,19 +329,43 @@ class SettingsScreen extends ConsumerWidget {
             if (!desktop) const NotificationSettingsTile(tint: SettingsHues.general),
             if (!desktop) const VoiceSettingsTile(tint: SettingsHues.general),
             const PerformanceSettingsTile(tint: SettingsHues.general),
-            if (desktop)
+            if (desktop) ...[
+              ValueListenableBuilder<bool>(
+                valueListenable: DesktopWindow.instance.autoStart,
+                builder: (context, autoStart, _) => SettingsSwitchTile(
+                  key: const ValueKey('settings-auto-start'),
+                  icon: AppIcons.autostart,
+                  tint: SettingsHues.general,
+                  title: l10n.desktopAutoStart,
+                  subtitle: desktopHabits(l10n).autoStartHint,
+                  value: autoStart,
+                  onChanged: (v) => unawaited(DesktopWindow.instance.setAutoStart(v)),
+                ),
+              ),
               ValueListenableBuilder<bool>(
                 valueListenable: DesktopWindow.instance.closeToTray,
                 builder: (context, closeToTray, _) => SettingsSwitchTile(
                   key: const ValueKey('settings-close-to-tray'),
                   icon: AppIcons.computer,
                   tint: SettingsHues.general,
-                  title: l10n.desktopCloseToTray,
-                  subtitle: l10n.desktopCloseToTrayHint,
+                  title: desktopHabits(l10n).closing,
+                  subtitle: desktopHabits(l10n).closingHint,
                   value: closeToTray,
                   onChanged: (v) => unawaited(DesktopWindow.instance.setCloseToTray(v)),
                 ),
               ),
+              SettingsTile(
+                key: const ValueKey('settings-reopen-wizard'),
+                icon: AppIcons.featured,
+                tint: SettingsHues.general,
+                title: l10n.desktopReopenWizard,
+                subtitle: l10n.desktopReopenWizardHint,
+                onTap: () {
+                  unawaited(ref.read(desktopFirstRunDoneProvider.notifier).reopen());
+                  Navigator.of(context).maybePop();
+                },
+              ),
+            ],
             if (!desktop) ...[
               SettingsTile(
                 icon: AppIcons.keepAlive,
@@ -339,6 +390,7 @@ class SettingsScreen extends ConsumerWidget {
               spot: SettingsIndex.entry(SettingsPageId.privacy),
               onTap: () => _push(context, const PrivacyPage()),
             ),
+            ...nativeSettingsItems(context, ref, groups: const ['general'], tint: SettingsHues.general),
           ],
         ),
         SettingsSection(
@@ -377,6 +429,7 @@ class SettingsScreen extends ConsumerWidget {
                 value: Text(hostName),
                 onTap: () => _push(context, const EngineSettingsHubPage()),
               ),
+            ...nativeSettingsItems(context, ref, groups: const ['host'], tint: SettingsHues.hosts),
           ],
         ),
         SettingsSection(
@@ -434,13 +487,15 @@ class SettingsScreen extends ConsumerWidget {
         : page;
     // Reads which plugins sit where when the engine hasn't said yet; outside
     // the list, so it is built at once and never part of its layout.
-    return Stack(
+    final stack = Stack(
       fit: StackFit.expand,
       children: [
         themedPage,
         const Positioned(left: 0, top: 0, child: SeatProbe()),
       ],
     );
+    final spot = _sectionSpotId(initialSection);
+    return spot == null ? stack : SpotFocus(target: spot, child: stack);
   }
 
   /// 权限's value: the default for new conversations, and whether it is one

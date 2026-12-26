@@ -109,6 +109,7 @@ class _Reader {
   final _Copy? copy;
   String? epoch;
   int pos;
+  int done = 0;
   bool first = true;
   bool over;
 
@@ -437,7 +438,7 @@ class HiveNode {
         _takeData(link, ch, entries as List<Object?>?, asMapOrEmpty(rest.firstOrNull));
       case ['ack', final int ch, final epoch, final int done, ...]:
         final reader = link._serving[ch];
-        if (reader == null || epoch != reader.epoch) return; // gone, or about the writer's earlier life
+        if (reader == null || reader.over || epoch != reader.epoch) return; // gone, or about the writer's earlier life
         while (reader.inflight.isNotEmpty && reader.inflight.first.pos <= done) {
           _landed(link, reader, reader.inflight.removeAt(0));
         }
@@ -445,7 +446,10 @@ class HiveNode {
         _pump(link);
       case ['close', final int ch, ...]:
         final reader = link._serving.remove(ch);
-        if (reader != null) _stopServing(reader);
+        if (reader != null) {
+          _stopServing(reader);
+          _pump(link);
+        }
     }
   }
 
@@ -497,9 +501,12 @@ class HiveNode {
 
   // ── serving ────────────────────────────────────────────────────────────────
 
+  // A body is immutable and may be read again. ACKs trim only the mailbox.
+  static bool _mailbox(String name) => name.startsWith('to/') && !name.contains('/body/');
+
   void _serve(HiveLink link, int ch, String name, FeedPosition from) {
     final (owner, own) = _split(name);
-    final mine = owner == id, addressed = own.startsWith('to/');
+    final mine = owner == id, addressed = _mailbox(own);
     if (!_may(link.peer, name) || (mine && !addressed && !feeds.containsKey(own))) {
       return link._post(['data', ch, null]);
     }
@@ -514,7 +521,10 @@ class HiveNode {
     final reader = _Reader(link, ch, feed, copy, from, over: !agrees, rank: rank);
     if (addressed) {
       reader.onDone = (pos) {
-        if (copy != null) return _doneWith(copy.sub, pos);
+        if (copy != null) {
+          reader.done = max(reader.done, pos);
+          return _ackCopy(copy);
+        }
         if (pos <= feed.floor) return;
         _record({'trim': own, 'pos': pos});
         feed.trim(pos);
@@ -542,7 +552,8 @@ class HiveNode {
       _leave(sub);
       sub
         ..after = need
-        ..mark = feed.floorMark;
+        ..mark = feed.floorMark
+        .._done = sub._relay ? min(sub._done, min(need, from.done)) : need;
       if (link != null) _open(sub, link);
       return held;
     }
@@ -554,13 +565,15 @@ class HiveNode {
       this,
       name,
       from,
-      relay: _split(name).$2.startsWith('to/'),
+      relay: _mailbox(_split(name).$2),
       (entries, change) {
         copy.head = change.head ?? copy.head;
         if (change.reset) {
           feed.restart(change.epoch, change.floor ?? 0);
           for (final reader in copy.readers) {
-            reader.over = true;
+            reader
+              ..done = 0
+              ..over = true;
           }
         }
         feed.accept(entries);
@@ -577,14 +590,31 @@ class HiveNode {
     return copy;
   }
 
+  // A second route may still be draining the same addressed feed.
+  void _ackCopy(_Copy copy) {
+    var through = copy.feed.head;
+    for (final reader in copy.readers) {
+      if (reader.over) return;
+      through = min(through, reader.done);
+    }
+    _doneWith(copy.sub, through);
+    if (through > copy.feed.floor) copy.feed.trim(through);
+  }
+
   void _stopServing(_Reader reader) {
     reader.feed.readers.remove(reader.wake);
     if (reader.feed.readers.isEmpty) reader.feed.onLeft?.call();
-    if (reader.rank != 0) reader.link._flight -= reader.flight;
+    if (reader.rank != 0 && reader.flight > 0) {
+      reader.link._flight -= reader.flight;
+      if (reader.link.up) _pump(reader.link);
+    }
     final copy = reader.copy;
     if (copy == null) return;
     copy.readers.remove(reader);
-    if (copy.readers.isNotEmpty) return;
+    if (copy.readers.isNotEmpty) {
+      if (copy.sub._relay) _ackCopy(copy);
+      return;
+    }
     copy.sub.close();
     _copies.remove(copy.name);
   }
@@ -623,6 +653,7 @@ class HiveNode {
       reader
         ..epoch = feed.epoch
         ..pos = feed.floor
+        ..done = feed.floor
         ..over = false
         ..flight = 0
         ..inflight = [];

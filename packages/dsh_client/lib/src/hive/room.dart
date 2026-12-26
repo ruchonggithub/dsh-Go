@@ -88,9 +88,17 @@ class RoomRecord {
 
   /// How many tasks were done when a member was asked to look at the whole.
   late final int? finished = asInt(json['finished']);
+
+  /// A person deleted this room.
+  late final bool deleted = json['deleted'] == true;
 }
 
 List<String> _strings(Object? json) => [for (final each in asListOrEmpty(json)) ?asString(each)];
+
+String? _nonEmpty(Object? json) => switch (asString(json)) {
+  final value? when value.isNotEmpty => value,
+  _ => null,
+};
 
 int _before(RoomRecord a, RoomRecord b) => a.clock != b.clock ? a.clock - b.clock : a.id.compareTo(b.id);
 
@@ -98,8 +106,37 @@ int _before(RoomRecord a, RoomRecord b) => a.clock != b.clock ? a.clock - b.cloc
 const roomYou = 'you';
 
 /// [name] is what people call this member, one session of [agent]; empty from a Host that gives none.
-/// [mode] is its room-configured permission mode, when set.
-typedef RoomSeat = ({String id, String agent, String node, String label, String name, String? mode});
+/// [cwd], [mode], [model], and [effort] are its room-configured overrides, when set.
+typedef RoomSeat = ({
+  String id,
+  String agent,
+  String node,
+  String label,
+  String name,
+  String? cwd,
+  String? mode,
+  String? model,
+  String? effort,
+});
+
+/// Parses a [RoomSeat] from a `seat` CRDT record or RPC seat payload (`room-seat-add`, `room-seat-config`).
+RoomSeat? roomSeatFromJson(Object? json) {
+  final seat = asMap(json);
+  final id = _nonEmpty(seat?['id']);
+  if (seat == null || id == null) return null;
+  final agent = _nonEmpty(seat['agent']) ?? id;
+  return (
+    id: id,
+    agent: agent,
+    node: asString(seat['node']) ?? '',
+    label: _nonEmpty(seat['label']) ?? agent,
+    name: asString(seat['name']) ?? '',
+    cwd: _nonEmpty(seat['cwd']),
+    mode: _nonEmpty(seat['mode']),
+    model: _nonEmpty(seat['model']),
+    effort: _nonEmpty(seat['effort']),
+  );
+}
 
 class RoomTask {
   RoomTask._(JsonMap add, this.by)
@@ -148,6 +185,9 @@ class RoomTask {
   String rev = '';
   int time = 0;
 
+  /// Optional claims from the member. Only [made] describes files located by the Host.
+  JsonMap? report;
+
   /// The files it made, as the member that finished it listed them; empty when none.
   List<RoomMade> get made => [
     for (final file in _made)
@@ -183,6 +223,8 @@ class RoomTask {
           step = asInt(value) ?? step;
         case 'result':
           result = asString(value);
+        case 'report':
+          report = asMap(value);
         case 'question':
           question = asString(value);
         case 'options':
@@ -259,6 +301,9 @@ class RoomView {
   /// A person stopped everybody.
   late final bool paused = records.map((record) => record.json['paused']).whereType<bool>().lastOrNull ?? false;
 
+  /// A person deleted this room; monotonic once present.
+  late final bool deleted = records.any((record) => record.deleted);
+
   /// How many tasks were done when a member was last asked to look at the whole; 0 before that.
   late final int finished = records.map((record) => record.finished).nonNulls.lastOrNull ?? 0;
 
@@ -296,34 +341,77 @@ class RoomView {
         );
   }
 
-  late final Map<String, RoomSeat> seats = () {
-    final seats = <String, RoomSeat>{};
+  late final ({Map<String, RoomSeat> active, Map<String, RoomSeat> former}) _seats = () {
+    final active = <String, RoomSeat>{}, former = <String, RoomSeat>{}, removed = <String>{};
     for (final record in records) {
-      final seat = asMap(record.json['seat']), id = asString(seat?['id']);
-      if (id == null) continue;
-      final agent = asString(seat!['agent']) ?? id;
-      seats.putIfAbsent(
-        id,
-        () => (
-          id: id,
-          agent: agent,
-          node: asString(seat['node']) ?? '',
-          label: asString(seat['label']) ?? agent,
-          name: asString(seat['name']) ?? '',
-          mode: asString(seat['mode']),
-        ),
-      );
+      final raw = record.json['seatRemove'];
+      final id = raw is String ? raw : asString(asMap(raw)?['seat']);
+      if (id != null && id.isNotEmpty) removed.add(id);
     }
+    RoomSeat updateMode(RoomSeat seat, String mode) => (
+      id: seat.id,
+      agent: seat.agent,
+      node: seat.node,
+      label: seat.label,
+      name: seat.name,
+      cwd: seat.cwd,
+      mode: mode,
+      model: seat.model,
+      effort: seat.effort,
+    );
+    String? patchOptional(JsonMap map, String key, String? current) {
+      if (!map.containsKey(key)) return current;
+      final raw = map[key];
+      if (raw == null) return null;
+      if (raw is String) return raw.isEmpty ? null : raw;
+      return current;
+    }
+
+    RoomSeat applyRebind(RoomSeat seat, JsonMap rebind) => (
+      id: seat.id,
+      agent: _nonEmpty(rebind['agent']) ?? seat.agent,
+      node: _nonEmpty(rebind['node']) ?? seat.node,
+      label: _nonEmpty(rebind['label']) ?? seat.label,
+      name: asString(rebind['name']) ?? seat.name,
+      cwd: patchOptional(rebind, 'cwd', seat.cwd),
+      mode: patchOptional(rebind, 'mode', seat.mode),
+      model: patchOptional(rebind, 'model', seat.model),
+      effort: patchOptional(rebind, 'effort', seat.effort),
+    );
     for (final record in records) {
-      final change = asMap(record.json['seatMode']);
-      final id = asString(change?['seat']), mode = asString(change?['mode']);
-      if (id == null || mode == null || mode.isEmpty) continue;
-      final seat = seats[id];
-      if (seat == null) continue;
-      seats[id] = (id: seat.id, agent: seat.agent, node: seat.node, label: seat.label, name: seat.name, mode: mode);
+      if (asMap(record.json['seat']) case final rawSeat?) {
+        final entry = roomSeatFromJson(rawSeat);
+        if (entry == null) continue;
+        if (removed.contains(entry.id)) {
+          former.putIfAbsent(entry.id, () => entry);
+        } else {
+          active.putIfAbsent(entry.id, () => entry);
+        }
+      } else if (asMap(record.json['seatMode']) case final change?) {
+        final id = asString(change['seat']), mode = asString(change['mode']);
+        if (id == null || mode == null || mode.isEmpty) continue;
+        if (active[id] case final seat?) {
+          active[id] = updateMode(seat, mode);
+        } else if (former[id] case final seat?) {
+          former[id] = updateMode(seat, mode);
+        }
+      } else if (asMap(record.json['seatRebind']) case final rebind?) {
+        final id = asString(rebind['seat']);
+        if (id == null || id.isEmpty) continue;
+        if (active[id] case final seat?) {
+          active[id] = applyRebind(seat, rebind);
+        } else if (former[id] case final seat?) {
+          former[id] = applyRebind(seat, rebind);
+        }
+      }
     }
-    return seats;
+    return (active: active, former: former);
   }();
+
+  Map<String, RoomSeat> get seats => _seats.active;
+
+  /// Seats that left this room, kept only so past messages and tasks keep their author's name.
+  Map<String, RoomSeat> get formerSeats => _seats.former;
 
   /// Tasks by id, in the order they were added.
   late final Map<String, RoomTask> tasks = _tasks();

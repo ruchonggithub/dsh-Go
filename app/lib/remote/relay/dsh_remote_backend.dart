@@ -22,7 +22,13 @@ import 'network_route.dart';
 ///
 /// [direct] (直连优先) lets connections try LAN / P2P / TURN over
 /// [peerConnector] (flutter_webrtc) before the Server's relay.
-class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayPairingBackend {
+class DshRemoteRelayBackend
+    implements
+        RelayBackend,
+        RelayNetworkBackend,
+        RelayPairingBackend,
+        RelayMultiHostBackend,
+        RelayHostRemovalBackend {
   DshRemoteRelayBackend({
     required SecretStore secrets,
     Object? serverUrl,
@@ -175,6 +181,25 @@ class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayP
     approveHost(host);
   }
 
+  @override
+  Future<void> removeHost(RelayHost host) async {
+    try {
+      await account.removeHost(host.id);
+      _hosts.remove(host.id);
+      _approved.remove(host.id);
+    } on remote.RemoteConnectException catch (e) {
+      final code = e.failure.code;
+      if (code == 'NOT_FOUND' || code == 'METHOD_NOT_FOUND') {
+        throw HostLinkError(
+          HostLinkErrorKind.unavailable,
+          appL10n.remoteErrRemoveHostUnsupported,
+          detail: '$code: ${e.failure.message}',
+        );
+      }
+      throw describe(e.failure, host.name);
+    }
+  }
+
   /// Whether a first connect may pin [fingerprint] for [hostId]: only the
   /// exact key the person confirmed.
   bool approves(String hostId, String? fingerprint) => fingerprint != null && _approved[hostId] == fingerprint;
@@ -292,6 +317,17 @@ class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayP
     );
   }, hostName: host.name);
 
+  @override
+  Future<void> disconnectHost(String hostId, {DshClient? client}) async {
+    final active = account.clientForHost(hostId);
+    if (client == null || identical(active, client)) {
+      await account.disconnectHost(hostId);
+    }
+    if (client != null && !identical(active, client)) {
+      await client.close();
+    }
+  }
+
   Future<void> close() => account.close();
 
   // ---------------------------------------------------------------------------
@@ -344,6 +380,7 @@ class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayP
           name: paired.host.name,
           online: true,
           platform: paired.host.platform,
+          identityKey: paired.host.identityKey,
           fingerprint: remote.formatFingerprint(remote.identityFingerprint(paired.host.identityKey)),
         );
       }),
@@ -402,6 +439,7 @@ class DshRemoteRelayBackend implements RelayBackend, RelayNetworkBackend, RelayP
     online: h.online,
     platform: h.platform,
     harnessVersion: h.harnessVersion,
+    identityKey: h.identityKey,
     fingerprint: h.fingerprint,
     trust: switch (h.trust) {
       remote.RemoteHostTrust.pinned => RelayTrust.pinned,

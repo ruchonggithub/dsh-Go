@@ -227,9 +227,13 @@ void main() {
   testWidgets('the layout is that of a plain footer', (tester) async {
     await pump(tester);
     final line = lineRect(tester);
-    // Card → 8 → the line → the section margin (24) → the next section's title.
+    // Card → 8 → the line → the section margin (24) → the next section (unified scan card).
     expect(line.top - tester.getRect(card('登录 DSH Remote')).bottom, closeTo(8, 0.01));
-    expect(tester.getRect(find.text('电脑')).top - line.bottom, closeTo(24, 0.01));
+    final nextSection = find.ancestor(
+      of: find.byKey(const ValueKey('remote-unified-scan')),
+      matching: find.byType(SheetGroup),
+    );
+    expect(tester.getRect(nextSection).top - line.bottom, closeTo(24, 0.01));
   });
 
   testWidgets('signing in still opens the sign-in page, not the project', (tester) async {
