@@ -2,8 +2,8 @@
 
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
-魔改分支是 **`feature/multi-relay-servers`**，保留不删；`main` 不承载 fork 改动，也不往 upstream 推。
-当前基线：上游 `f6dbab98f`（2.0.0），fork `0546db2df`（2.0.0-4）。
+魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-1`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -15,7 +15,7 @@
 ```bash
 cd <repo>
 git status --short                 # 必须干净
-git switch feature/multi-relay-servers
+git switch local
 git tag "backup-before-upstream-$(date +%Y%m%d)"   # 记录合并前状态
 
 git remote add upstream https://github.com/ccch1mneyyy/dsh-Go.git 2>/dev/null || true
@@ -120,7 +120,7 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 ### 2.6 构建环境
 
 - `app/android/gradle/wrapper/gradle-wrapper.properties` 在当前这台机器指向本地
-  `cache/gradle-9.3.1-all.zip`（上游腾讯镜像在本机截断）。**换机后要改成新机器有效的
+  `D:\work\workspace\ruchong\ai\dsh\dsh-go-build\cache\gradle-9.3.1-all.zip`（上游腾讯镜像在本机截断）。**换机后要改成新机器有效的
   Gradle 9.3.1 地址**，否则构建会卡在 wrapper 下载。
 - 长期签名与 build 脚本的文档见 `docs/release.md`；密钥库本身在 git 外（见第 5 节）。
 
@@ -189,7 +189,7 @@ app/lib/state/app_info.dart       defaultValue: '2.0.0-5+1'
 
 构建需要（换机时按实际位置改路径）：
 
-- Flutter、JDK 17、Android SDK 36、build-tools 36.0.0；本机根在 `F:\work\env\sdk`。
+- Flutter 3.47.7、JDK 17、Android SDK 36+、build-tools 36.0.0+ 与 NDK 28.2.13676358；本机根在 `D:\work\env\sdk`。
 - 预先建好的 runtime bundle：`runtime/out/arm64-v8a/assets/runtime/manifest.json`
   （`runtime/out` 不在 git；没有就先按 `runtime/build-runtime.sh` 的说明构建）。
 - 长期发布密钥：`<workspace>/dsh-go-build/signing/fork-release.jks` 与 `credentials.txt`
@@ -229,7 +229,7 @@ apksigner verify --print-certs <apk>
 代码与文档只有 push 之后，另一台电脑才拉得到：
 
 ```bash
-git push origin feature/multi-relay-servers
+git push origin local
 # 发版时：打 tag（v+版本名），把它和更新产物一起发到 GitHub Release
 git tag v2.0.0-5 <commit>
 git push origin v2.0.0-5
@@ -239,9 +239,7 @@ git push origin v2.0.0-5
 上传按约定的 `dsh-go-<版本>-arm64.apk`、`update.json`、`SHA256SUMS`（三者缺一不可；
 `update.json` 由 `tooling/release_assets.py` 生成，不要手写）。只在分支上 push 不会让 App 收到更新。
 
-**截至 2026-12-26 落盘时，本轮 2.0.0-4 尚未 push，也没有 GitHub Release**：
-`origin/feature/multi-relay-servers` 仍是 `e3cad441`（v1.2.0-13 时代），远端最新 Release 仍是 v1.2.0-13。
-换机前先确认已 push、已发版，否则另一台电脑 clone 到的还是旧代码。
+换机前先确认目标版本已经 push、已发 GitHub Release（`releases/latest` 指向它），否则另一台电脑 clone 到的还是旧代码。
 
 ## 6. 换机后 git 里拿不到、必须另外带的东西
 

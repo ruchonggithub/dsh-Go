@@ -44,11 +44,11 @@ FLAVOR_ABI = {"arm64": "arm64-v8a", "x64": "x86_64"}
 CHANNEL_PACKAGES = {"release": "io.github.ccch1mneyyy.dsh_app", "run": "io.github.ccch1mneyyy.dsh_app.run"}
 CHANNEL_PREFIX = {"release": "dsh-go", "run": "dsh-run"}
 CHANNEL_TITLE = {"release": "DSH Go", "run": "DSH Run"}
-REPO = "ccch1mneyyy/dsh-go"
+REPO = "ruchonggithub/dsh-Go"
 VERSION_RE = re.compile(r"^(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:\+(\d+))?$")
 BADGING_RE = re.compile(r"^package: .*?\bversionCode='(\d*)' versionName='([^']*)'", re.MULTILINE)
 PACKAGE_RE = re.compile(r"^package: .*?\bname='([^']*)'", re.MULTILINE)
-CACHE = pathlib.Path.home() / ".cache" / "dshgo-release" / "apk"
+CACHE = pathlib.Path.home() / ".cache" / "dshgo-release" / "apk" / REPO
 RUN_CACHE = pathlib.Path.home() / ".cache" / "dshgo-release" / "run-apk"
 # A patch this big saves too little to be worth a second download path.
 PATCH_LIMIT = 0.6

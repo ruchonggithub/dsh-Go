@@ -28,7 +28,7 @@ dsh-Go：Flutter UI + Dart 客户端 + 补丁 DSH 引擎；Android(PRoot/Kotlin)
 - **协议与危险操作**：改客户端/桥/插件查对端兼容；删会话/权限/凭据以 Host 为准，失败给稳定错误码不吞错。
 - **三端与真机**：Android 操控/PRoot/直启/更新须真机，缺引擎写「未运行」；iOS 通道核 `tooling/ios/CHANNEL_COVERAGE.md`；鸿蒙同 UI 优先，专属判 `operatingSystemProvider == 'ohos'`（非 `androidSystemFeaturesProvider`），不改 Android 字节，严写 ArkTS，HMS/后台/语音/卡片须真机。
 - **凭据隐私**：禁录/显/入库密钥/token/cookie/`DSH_OHOS_SIGN`；诊断包外发人工复核。
-- **Git 安全**：快进 `origin/main` 建隔离分支，不动他人改动；只暂存明确路径（禁 `git add .`/`-A`）；未要求不 commit/push/tag/发版或 force push `main`；合后清工作树/分支并快进主树。
+- **Git 安全**：快进 `origin/local` 建隔离分支，不动他人改动；只暂存明确路径（禁 `git add .`/`-A`）；未要求不 commit/push/tag/发版或 force push `local`/`upstream`；合后清工作树/分支并快进主树。
 
 ## 工程品味与防腐烂
 
@@ -43,6 +43,6 @@ dsh-Go：Flutter UI + Dart 客户端 + 补丁 DSH 引擎；Android(PRoot/Kotlin)
 
 ## 本 fork 维护
 
-- 魔改分支：`feature/multi-relay-servers`（保留，不删）。
+- 魔改分支：`local`（默认分支，保留，不删）；`upstream` 镜像上游 `main`。
 - 同步上游、合并魔改分支、验证、升版本、长期签名打包与发布流程：见 `docs/fork-maintenance.md`。
 - 「生产力模式」已移除，只用官方精简模式；其余必保魔改（多账号 DSH Remote、local DSH 开关、更新通道、自签证书信任等）见该文档第 2 节。
