@@ -14,6 +14,7 @@ import '../common/overview_card.dart' show OverviewChevron;
 import '../common/status_chip.dart';
 import '../fx/bot_avatar/bot_avatar.dart' as fx;
 import '../theme/theme.dart';
+import 'subagent_model_button.dart';
 
 StatusTone agentTone(AgentRunState state) => switch (state) {
   AgentRunState.running => StatusTone.busy,
@@ -254,14 +255,30 @@ class SubagentRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final tappable = node.openable && !current && onOpen != null;
-    return AgentRow(
-      name: node.label,
-      title: node.label,
-      subtitle: current ? Text(l10n.botsCurrentChat) : _NodeSubtitle(node: node),
-      tone: agentTone(node.state),
-      stateLabel: node.state.label,
-      depth: depth,
-      onTap: tappable ? () => onOpen!(node) : null,
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        AgentRow(
+          name: node.label,
+          title: node.label,
+          subtitle: current ? Text(l10n.botsCurrentChat) : _NodeSubtitle(node: node),
+          tone: agentTone(node.state),
+          stateLabel: node.state.label,
+          depth: depth,
+          onTap: tappable ? () => onOpen!(node) : null,
+        ),
+        if (node.model != null)
+          Padding(
+            padding: EdgeInsets.fromLTRB(
+              ListPageRow.horizontal + depth * indent + ListPageRow.glyphSlot + ListPageRow.gap,
+              0,
+              ListPageRow.trailingPad,
+              8,
+            ),
+            child: Align(alignment: Alignment.centerLeft, child: SubagentModelButton(node: node)),
+          ),
+      ],
     );
   }
 }

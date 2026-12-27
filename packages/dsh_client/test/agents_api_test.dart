@@ -388,6 +388,82 @@ void main() {
       await client.cancel('once');
       expect(host.rpcCalls.any((c) => c['method'] == 'subagents/interruptByParent'), isFalse);
     });
+
+    test('a child model choice uses the subagent endpoint and returns its confirmed receipt', () async {
+      Map<String, Object?>? sent;
+      host.handlers['subagents/selectModelByUser'] = (args) {
+        sent = (args['request']! as Map).cast<String, Object?>();
+        return ok({
+          'selected': {'provider': 'review', 'model': 'accepted-${sent!['model']}', 'reasoningEffort': sent!['reasoningEffort']},
+        });
+      };
+      final client = await connect();
+      client.routeSubagent(
+        const SubagentAddress(parentSessionId: _parent, childSessionId: _child, mode: SubagentMode.continuable),
+      );
+
+      final fast = await client.selectSubagentModel(
+        client.subagentRoute(_child)!,
+        provider: 'review',
+        model: 'fast',
+      );
+      expect(sent, {'childSessionId': _child, 'provider': 'review', 'model': 'fast'});
+      expect(sent!.containsKey('reasoningEffort'), isFalse);
+      expect(fast.toJson(), {'provider': 'review', 'model': 'accepted-fast'});
+
+      final strong = await client.selectSubagentModel(
+        client.subagentRoute(_child)!,
+        provider: 'review',
+        model: 'strong',
+        reasoningEffort: 'high',
+      );
+      expect(sent, {
+        'childSessionId': _child,
+        'provider': 'review',
+        'model': 'strong',
+        'reasoningEffort': 'high',
+      });
+      expect(strong.toJson(), {'provider': 'review', 'model': 'accepted-strong', 'reasoningEffort': 'high'});
+      expect(host.rpcCalls.map((call) => call['method']), [
+        'subagents/selectModelByUser',
+        'subagents/selectModelByUser',
+      ]);
+      expect(host.rpcCalls.any((call) => call['method'] == 'session/selectModel'), isFalse);
+    });
+
+    test('one-shot children never send a model change; a host refusal is not replayed', () async {
+      final client = await connect();
+      client.routeSubagent(
+        const SubagentAddress(parentSessionId: _parent, childSessionId: 'once', mode: SubagentMode.oneShot),
+      );
+      await expectLater(
+        client.selectSubagentModel(client.subagentRoute('once')!, provider: 'review', model: 'fast'),
+        throwsA(isA<SubagentReadOnlyException>()),
+      );
+      expect(host.rpcCalls, isEmpty);
+
+      host.handlers['subagents/selectModelByUser'] = (_) => {
+        'ok': false,
+        'error': {
+          'code': 'subagent/model-selection-unconfirmed',
+          'message': 'persistence was not confirmed',
+          'details': {'childSessionId': _child},
+        },
+      };
+      client.routeSubagent(
+        const SubagentAddress(parentSessionId: _parent, childSessionId: _child, mode: SubagentMode.continuable),
+      );
+      await expectLater(
+        client.selectSubagentModel(client.subagentRoute(_child)!, provider: 'review', model: 'fast'),
+        throwsA(
+          isA<DshRemoteException>()
+              .having((error) => error.code, 'code', 'subagent/model-selection-unconfirmed')
+              .having((error) => error.details['childSessionId'], 'child', _child),
+        ),
+      );
+      expect(host.rpcCalls.map((call) => call['method']), ['subagents/selectModelByUser']);
+    });
+
   });
 
   group('reasoning translation', () {

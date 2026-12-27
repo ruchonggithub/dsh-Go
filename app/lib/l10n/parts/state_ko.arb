@@ -382,5 +382,8 @@
   "statePasteEmpty": "클립보드에 붙여넣을 텍스트가 없어요",
   "statePasteDenied": "붙여넣기 권한이 허용되지 않았어요. '붙여넣기'를 다시 눌러 주세요",
   "statePasteBusy": "붙여넣기 창이 아직 닫히지 않았어요. 완료하거나 취소한 뒤 다시 시도해 주세요",
-  "statePasteFailed": "클립보드를 읽지 못했어요. 다시 시도하거나 직접 입력해 주세요"
+  "statePasteFailed": "클립보드를 읽지 못했어요. 다시 시도하거나 직접 입력해 주세요",
+  "stateChatSubagentModelReadOnly": "일회성 하위 에이전트는 보기 전용이라 모델을 바꿀 수 없어요",
+  "stateChatSubagentModelUnavailable": "이 하위 에이전트는 지금 모델을 바꿀 수 없어요",
+  "stateChatSubagentModelUnconfirmed": "모델 변경이 확인되지 않았어요. 현재 모델을 확인해 주세요"
 }

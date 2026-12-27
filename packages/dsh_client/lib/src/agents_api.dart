@@ -315,6 +315,39 @@ extension SubagentsApi on DshClient {
     return id;
   }
 
+  /// `subagents/selectModelByUser`: the human picks the next model for one
+  /// continuable child. The Host only accepts a model its provider lists now;
+  /// no message or global default changes. A returned receipt means the
+  /// child's persistence barrier confirmed the choice. Refusals keep their
+  /// Host codes (`subagent/model-unavailable`, `.../model-selection-unconfirmed`,
+  /// `.../model-selection-unavailable`); a one-shot child is read-only here.
+  Future<ModelSelection> selectSubagentModel(
+    SubagentAddress route, {
+    required String provider,
+    required String model,
+    String? reasoningEffort,
+  }) async {
+    final resolved = await resolveSubagentMode(route);
+    if (resolved.mode == SubagentMode.oneShot) {
+      throw const SubagentReadOnlyException('一次性子代理只能查看记录');
+    }
+    final value = asMapOrEmpty(
+      await rpc.call('subagents/selectModelByUser', {
+        'request': {
+          'childSessionId': resolved.childSessionId,
+          'provider': provider,
+          'model': model,
+          'reasoningEffort': ?reasoningEffort,
+        },
+      }),
+    );
+    final selected = ModelSelection.fromJson(value['selected']);
+    if (selected == null) {
+      throw const DshProtocolException('subagents/selectModelByUser returned no selected model');
+    }
+    return selected;
+  }
+
   /// Stops a continuable child's current turn (an idle or finished child is
   /// an accepted no-op). Acceptance does not confirm that the turn has settled.
   Future<void> interruptSubagent(SubagentAddress route) async {

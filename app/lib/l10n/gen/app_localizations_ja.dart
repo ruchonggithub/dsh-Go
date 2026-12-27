@@ -31400,6 +31400,15 @@ class L10nJa extends L10n {
   String get statePasteFailed => 'クリップボードを読み取れませんでした。再試行するか手動で入力してください';
 
   @override
+  String get stateChatSubagentModelReadOnly => 'ワンショットのサブエージェントは閲覧のみで、モデルは切り替えられません';
+
+  @override
+  String get stateChatSubagentModelUnavailable => 'このサブエージェントは現在モデルを切り替えられません';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed => 'モデルの切り替え結果を確認できませんでした。現在のモデルを確認してください';
+
+  @override
   String get systemActionsTitle => 'システム操作';
 
   @override

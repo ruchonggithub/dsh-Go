@@ -26,6 +26,11 @@ ChatError chatError(Object error, {required String action}) {
       'session/agent-busy' => appL10n.stateChatAgentBusy,
       'session/writer-held' => appL10n.stateChatWriterHeld,
       'session/model-unavailable' || 'session/provider-models-unavailable' => appL10n.stateChatModelUnavailable,
+      'subagent/model-unavailable' => appL10n.stateChatModelUnavailable,
+      'subagent/model-selection-unavailable' ||
+      'subagent/not-resumable' ||
+      'subagent/unauthorized' => appL10n.stateChatSubagentModelUnavailable,
+      'subagent/model-selection-unconfirmed' => appL10n.stateChatSubagentModelUnconfirmed,
       'session/attachment-invalid' => appL10n.stateChatAttachmentInvalid,
       'session/fork-unavailable' => appL10n.stateChatForkUnavailable,
       // The session's preset could not be composed: a plugin in it failed to

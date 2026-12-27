@@ -31300,6 +31300,15 @@ class L10nZh extends L10n {
   String get statePasteFailed => '读不到剪贴板，请重试或手动输入';
 
   @override
+  String get stateChatSubagentModelReadOnly => '一次性子代理只能查看，不能切换模型';
+
+  @override
+  String get stateChatSubagentModelUnavailable => '这个子代理现在不能切换模型';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed => '模型切换结果未确认，请查看当前模型';
+
+  @override
   String get systemActionsTitle => '系统操作';
 
   @override

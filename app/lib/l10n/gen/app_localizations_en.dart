@@ -32830,6 +32830,15 @@ class L10nEn extends L10n {
   String get statePasteFailed => 'Couldn’t read clipboard. Retry or type it in.';
 
   @override
+  String get stateChatSubagentModelReadOnly => 'One-shot subagents are read-only; their model can’t be changed';
+
+  @override
+  String get stateChatSubagentModelUnavailable => 'This subagent can’t change models right now';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed => 'The model change isn’t confirmed. Check the current model.';
+
+  @override
   String get systemActionsTitle => 'System actions';
 
   @override

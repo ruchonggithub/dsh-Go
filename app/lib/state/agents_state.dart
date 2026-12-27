@@ -61,6 +61,7 @@ class SubagentNode {
     this.title,
     this.timing,
     this.createdAt,
+    this.model,
     this.children = const [],
   });
 
@@ -76,6 +77,9 @@ class SubagentNode {
   final String? title;
   final SubagentTiming? timing;
   final DateTime? createdAt;
+
+  /// The model the child's next request uses, from its model-selection hint.
+  final ModelSelection? model;
   final List<SubagentNode> children;
 
   /// External tasks have no local conversation.
@@ -164,6 +168,7 @@ List<SubagentNode> _buildLineage(
         title: title == null || title.isEmpty || title == label ? null : title,
         timing: summary?.projections.subagentTiming,
         createdAt: entry.createdAt,
+        model: summary?.projections.nextModel,
         children: _buildLineage(entry.id, sessions, childrenByParent, depth + 1, visited),
       ),
     );

@@ -31455,6 +31455,15 @@ class L10nKo extends L10n {
   String get statePasteFailed => '클립보드를 읽지 못했어요. 다시 시도하거나 직접 입력해 주세요';
 
   @override
+  String get stateChatSubagentModelReadOnly => '일회성 하위 에이전트는 보기 전용이라 모델을 바꿀 수 없어요';
+
+  @override
+  String get stateChatSubagentModelUnavailable => '이 하위 에이전트는 지금 모델을 바꿀 수 없어요';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed => '모델 변경이 확인되지 않았어요. 현재 모델을 확인해 주세요';
+
+  @override
   String get systemActionsTitle => '시스템 작업';
 
   @override

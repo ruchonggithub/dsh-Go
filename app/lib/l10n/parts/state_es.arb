@@ -382,5 +382,8 @@
   "statePasteEmpty": "No hay texto en el portapapeles para pegar",
   "statePasteDenied": "No se permitió pegar. Toca Pegar de nuevo.",
   "statePasteBusy": "El aviso de pegado aún se está cerrando. Complétalo o cancélalo y vuelve a intentarlo.",
-  "statePasteFailed": "No se pudo leer el portapapeles. Inténtalo de nuevo o escríbelo."
+  "statePasteFailed": "No se pudo leer el portapapeles. Inténtalo de nuevo o escríbelo.",
+  "stateChatSubagentModelReadOnly": "Los subagentes de un solo uso son de solo lectura; su modelo no se puede cambiar",
+  "stateChatSubagentModelUnavailable": "Este subagente no puede cambiar de modelo en este momento",
+  "stateChatSubagentModelUnconfirmed": "No se pudo confirmar el cambio de modelo. Comprueba el modelo actual"
 }

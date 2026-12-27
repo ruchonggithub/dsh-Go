@@ -1857,6 +1857,9 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
           ref.read(currentSessionProvider) != sessionId) {
         return;
       }
+      if (sessionId != null && ref.read(subagentParentProvider(sessionId))?.address.mode == SubagentMode.oneShot) {
+        return;
+      }
       if (sessionId == null) {
         ref.read(pendingModelProvider.notifier).select(selection);
       } else {
@@ -2349,7 +2352,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                   // A new chat's title is only 「新对话」, so the model takes the
                   // header's right like on a wide window — picked before typing,
                   // once there is an engine to send to.
-                  trailing: narrow && (sessionId != null || !connected)
+                  trailing: readOnly || (narrow && (sessionId != null || !connected))
                       ? null
                       : ModelChip(
                           selection: sessionId == null ? pendingModel : chat?.model,
@@ -2670,7 +2673,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                             ),
                           ),
                           keyboardInset: MediaQuery.viewInsetsOf(context).bottom,
-                          footer: viewport.composerOpens && !isChild
+                          footer: viewport.composerOpens && !readOnly
                               ? ComposerModelPill(
                                   selection: sessionId == null ? pendingModel : chat?.model,
                                   onSelected: _modelTarget(),

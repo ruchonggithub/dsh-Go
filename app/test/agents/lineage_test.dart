@@ -1,7 +1,8 @@
 // Subagents as first-class conversations: the 子代理 tab's lineage tree, the
 // header's 「N 个子代理」 capsule and sheet, and a child conversation's
-// breadcrumb back to its parent (no model chip there: a child's model is its
-// parent's to route). Goldens in light and dark; header geometry measured.
+// breadcrumb back to its parent. Each child's next model is shown under its row;
+// continuable children can switch it through the subagent endpoint. Goldens in light
+// and dark; header geometry measured.
 //
 //   flutter test --update-goldens test/agents/lineage_test.dart
 
@@ -106,6 +107,9 @@ void main() {
       expect(find.text('运行中'), findsOneWidget);
       expect(find.text('出错'), findsOneWidget);
       expect(find.text('派活记录'), findsOneWidget);
+      // A child's actual next model is visible; continuable children expose the picker.
+      expect(find.byKey(const ValueKey('subagent-model-$reviewerId')), findsOneWidget);
+      expect(find.textContaining('Flash'), findsOneWidget);
       // The running child's time ticks from its open turn.
       expect(find.textContaining('47 秒'), findsOneWidget);
       // The nested child sits one indent further in.

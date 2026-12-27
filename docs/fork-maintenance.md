@@ -3,7 +3,7 @@
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
 魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
-当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-2`。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-3`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -137,6 +137,14 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 - `app/lib/state/update_state.dart`：`install()` 对这条路线仍先校验 SHA-256、包名、签名和版本，再调用 `UpdateInstaller.openWithOtherInstaller`；不要求 DSH Go 自己的「安装未知应用」权限，不读写特权自更新 journal，失败保留 APK，返回后停在就绪态。
 - `app/android/.../update/UpdatePlugin.kt`：用 FileProvider content URI + `Intent.ACTION_VIEW`（`application/vnd.android.package-archive`）+ `FLAG_GRANT_READ_URI_PERMISSION`，经 `Intent.createChooser` 让用户选本机安装器或文件管理器；不指定第三方应用。
 - `app/lib/ui/update/update_sheet.dart`：安装路线新增「其他本机安装器」，主按钮「用其他安装器安装」；打开失败提示「没能打开其他安装器」，可重试、切换系统安装器或导出。
+
+### 2.9 子智能体模型查看与切换
+
+- `packages/dsh_client/lib/src/agents_api.dart`：`selectSubagentModel` 走 `subagents/selectModelByUser`，请求只带 `childSessionId`、`provider`、`model` 和可选的 `reasoningEffort`，并读取确认持久化的 `selected` 回执；一次性子代理在客户端直接拒绝，不发 RPC，也不回退到普通的 `session/selectModel`。
+- `app/lib/state/chat_state.dart`：已登记子代理路由的子会话切换模型时使用上述接口，普通会话保持原路径；子代理切换不修改全局默认模型。`subagent/model-selection-unconfirmed` 的结果可能已经生效，界面保留尝试的选择并提示查看当前模型，不能伪装成已回滚；其他明确拒绝恢复旧值。
+- `app/lib/state/agents_state.dart` + `app/lib/ui/agents/subagent_model_button.dart`：谱系节点读取会话投影 `nextModel` 并在行下显示模型/已确认的思考深度。可继续（continuable）子代理点击后复用现有模型选择器，确认回执后更新并刷新会话；一次性或外部子代理只读。
+- `app/lib/ui/chat/chat_screen.dart`：可继续子智能体的手机会话底栏恢复模型胶囊，一次性子代理隐藏切换入口；宽屏顶栏的模型胶囊同样接入正确路由。
+- 内置 DSH 0.3.0-rc.2 已有该端点，远程插件 0.6.11+ 也转发它；无需升级运行时或改原生桥。旧主机缺少端点时保持原错误，不猜测或改用其他模型接口。
 
 ## 3. 合并后的验证
 

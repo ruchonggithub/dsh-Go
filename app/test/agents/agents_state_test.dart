@@ -30,6 +30,8 @@ void main() {
       expect(nodes[2].mode, SubagentMode.oneShot);
       expect(nodes.first.title, 'Review the login fix');
       expect(nodes.first.timing!.total, const Duration(seconds: 83));
+      expect(nodes.first.model!.toJson(), {'provider': 'deepseek-official', 'model': 'deepseek-flash'});
+      expect(nodes[1].model, isNull);
       expect(nodes.first.children.single.label, '对照官方文档');
       expect(nodes.first.children.single.parentId, reviewerId);
       expect(nodes.first.flattened.length, 2);

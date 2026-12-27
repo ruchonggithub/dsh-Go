@@ -389,5 +389,8 @@
   "statePasteEmpty": "No text on the clipboard to paste",
   "statePasteDenied": "Paste wasn’t allowed. Tap Paste again.",
   "statePasteBusy": "The paste prompt is still closing. Finish or cancel it, then retry.",
-  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in."
+  "statePasteFailed": "Couldn’t read clipboard. Retry or type it in.",
+  "stateChatSubagentModelReadOnly": "One-shot subagents are read-only; their model can’t be changed",
+  "stateChatSubagentModelUnavailable": "This subagent can’t change models right now",
+  "stateChatSubagentModelUnconfirmed": "The model change isn’t confirmed. Check the current model."
 }

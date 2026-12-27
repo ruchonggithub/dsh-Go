@@ -34157,6 +34157,16 @@ class L10nRu extends L10n {
   String get statePasteFailed => 'Не удалось прочитать буфер обмена. Повторите попытку или введите вручную.';
 
   @override
+  String get stateChatSubagentModelReadOnly =>
+      'Одноразовые субагенты доступны только для просмотра; их модель нельзя изменить';
+
+  @override
+  String get stateChatSubagentModelUnavailable => 'Этот субагент сейчас не может сменить модель';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed => 'Не удалось подтвердить смену модели. Проверьте текущую модель';
+
+  @override
   String get systemActionsTitle => 'Системные действия';
 
   @override

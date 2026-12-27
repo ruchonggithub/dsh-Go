@@ -382,5 +382,8 @@
   "statePasteEmpty": "クリップボードに貼り付け可能なテキストがありません",
   "statePasteDenied": "貼り付け権限が許可されませんでした。もう一度「貼り付け」をタップしてください",
   "statePasteBusy": "貼り付け確認ダイアログがまだ閉じていません。完了またはキャンセルしてから再試行してください",
-  "statePasteFailed": "クリップボードを読み取れませんでした。再試行するか手動で入力してください"
+  "statePasteFailed": "クリップボードを読み取れませんでした。再試行するか手動で入力してください",
+  "stateChatSubagentModelReadOnly": "ワンショットのサブエージェントは閲覧のみで、モデルは切り替えられません",
+  "stateChatSubagentModelUnavailable": "このサブエージェントは現在モデルを切り替えられません",
+  "stateChatSubagentModelUnconfirmed": "モデルの切り替え結果を確認できませんでした。現在のモデルを確認してください"
 }

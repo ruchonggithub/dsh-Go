@@ -2359,33 +2359,61 @@ class ChatController extends Notifier<ChatState> {
     final previous = _model;
     _model = selection;
     state = state.copyWith(model: selection);
+    // A subagent child is owned by subagent routing: session/selectModel
+    // refuses it with session/agent-busy. Its own endpoint also avoids
+    // changing the global default model along the way.
+    final route = client.subagentRoute(sessionId);
     try {
       if (!current()) return false;
-      final result = await client.setModelResult(
-        sessionId,
-        provider: selection.provider,
-        model: selection.model,
-        reasoningEffort: selection.reasoningEffort,
-      );
-      if (!current()) return false;
-      _model = result.selected;
-      switch (result.defaultSave?.status) {
-        case ModelDefaultSaveStatus.failed:
-          _defaultModelSaveFailed = true;
-        case ModelDefaultSaveStatus.saved || ModelDefaultSaveStatus.skipped:
-          _defaultModelSaveFailed = false;
-        case ModelDefaultSaveStatus.unknown || null:
-          break;
+      if (route == null) {
+        final result = await client.setModelResult(
+          sessionId,
+          provider: selection.provider,
+          model: selection.model,
+          reasoningEffort: selection.reasoningEffort,
+        );
+        if (!current()) return false;
+        _model = result.selected;
+        switch (result.defaultSave?.status) {
+          case ModelDefaultSaveStatus.failed:
+            _defaultModelSaveFailed = true;
+          case ModelDefaultSaveStatus.saved || ModelDefaultSaveStatus.skipped:
+            _defaultModelSaveFailed = false;
+          case ModelDefaultSaveStatus.unknown || null:
+            break;
+        }
+        state = state.copyWith(model: result.selected, defaultModelSaveFailed: _defaultModelSaveFailed);
+      } else {
+        final selected = await client.selectSubagentModel(
+          route,
+          provider: selection.provider,
+          model: selection.model,
+          reasoningEffort: selection.reasoningEffort,
+        );
+        if (!current()) return false;
+        _model = selected;
+        state = state.copyWith(model: selected);
       }
-      state = state.copyWith(model: result.selected, defaultModelSaveFailed: _defaultModelSaveFailed);
       // Old hosts do not acknowledge persistence; a fresh catalog is still
       // useful, but is never presented as proof that the default was saved.
       ref.invalidate(modelCatalogProvider);
       return current();
     } catch (e) {
       if (!current()) return false;
-      _model = previous;
-      final failure = chatError(e, action: appL10n.stateChatModelSwitchFailed);
+      // An unconfirmed child selection may already be live: keep the attempted
+      // choice visible and let the projection settle it, never claim a rollback.
+      final unconfirmed =
+          route != null && e is DshRemoteException && e.code == 'subagent/model-selection-unconfirmed';
+      if (!unconfirmed) _model = previous;
+      final failure = e is SubagentReadOnlyException
+          ? (
+              text: appL10n.stateActionReason(
+                appL10n.stateChatModelSwitchFailed,
+                appL10n.stateChatSubagentModelReadOnly,
+              ),
+              detail: '$e',
+            )
+          : chatError(e, action: appL10n.stateChatModelSwitchFailed);
       state = ChatState(
         items: state.items,
         running: state.running,
@@ -2404,7 +2432,7 @@ class ChatController extends Notifier<ChatState> {
         syncError: state.syncError,
         defaultModelSaveFailed: _defaultModelSaveFailed,
         connection: state.connection,
-        model: previous,
+        model: unconfirmed ? selection : previous,
         pending: state.pending,
         autoApprove: state.autoApprove,
         autoAnswered: state.autoAnswered,

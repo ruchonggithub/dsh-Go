@@ -33226,6 +33226,17 @@ class L10nEs extends L10n {
   String get statePasteFailed => 'No se pudo leer el portapapeles. Inténtalo de nuevo o escríbelo.';
 
   @override
+  String get stateChatSubagentModelReadOnly =>
+      'Los subagentes de un solo uso son de solo lectura; su modelo no se puede cambiar';
+
+  @override
+  String get stateChatSubagentModelUnavailable => 'Este subagente no puede cambiar de modelo en este momento';
+
+  @override
+  String get stateChatSubagentModelUnconfirmed =>
+      'No se pudo confirmar el cambio de modelo. Comprueba el modelo actual';
+
+  @override
   String get systemActionsTitle => 'Acciones del sistema';
 
   @override

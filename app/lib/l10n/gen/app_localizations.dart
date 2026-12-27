@@ -57281,6 +57281,24 @@ abstract class L10n {
   /// **'读不到剪贴板，请重试或手动输入'**
   String get statePasteFailed;
 
+  /// No description provided for @stateChatSubagentModelReadOnly.
+  ///
+  /// In zh, this message translates to:
+  /// **'一次性子代理只能查看，不能切换模型'**
+  String get stateChatSubagentModelReadOnly;
+
+  /// No description provided for @stateChatSubagentModelUnavailable.
+  ///
+  /// In zh, this message translates to:
+  /// **'这个子代理现在不能切换模型'**
+  String get stateChatSubagentModelUnavailable;
+
+  /// No description provided for @stateChatSubagentModelUnconfirmed.
+  ///
+  /// In zh, this message translates to:
+  /// **'模型切换结果未确认，请查看当前模型'**
+  String get stateChatSubagentModelUnconfirmed;
+
   /// No description provided for @systemActionsTitle.
   ///
   /// In zh, this message translates to:
