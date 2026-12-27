@@ -119,6 +119,27 @@ void main() {
       },
     });
   });
+
+  test('selectModelByUser crosses the remote carrier instead of being refused locally', () async {
+    final host = _Rpc({'subagents/selectModelByUser'});
+    final carrier = RemoteTunnelCarrier(
+      hostId: 'host',
+      open: (_) async => RemoteHostSession(rpc: host, capabilities: [], harnessVersion: '0.3.0-rc.2'),
+    );
+    addTearDown(carrier.close);
+    expect(carrier.allowsEndpoint('subagents/selectModelByUser'), isTrue);
+    await DshRpc(carrier).call('subagents/selectModelByUser', {
+      'request': {'childSessionId': 'child', 'provider': 'review', 'model': 'fast', 'reasoningEffort': 'high'},
+    });
+    expect(host.calls.single.$2, {
+      'endpoint': 'subagents/selectModelByUser',
+      'payload': {
+        'args': {
+          'request': {'childSessionId': 'child', 'provider': 'review', 'model': 'fast', 'reasoningEffort': 'high'},
+        },
+      },
+    });
+  });
 }
 
 class _Rpc implements RemoteRpcClient {

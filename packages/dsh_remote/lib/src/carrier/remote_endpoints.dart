@@ -192,6 +192,7 @@ const harnessRemoteAllowlist = <String>{
   'subagents/interruptByParent',
   'subagents/interruptByUser',
   'subagents/prompt',
+  'subagents/selectModelByUser',
   'terminal/close',
   'terminal/create',
   'terminal/environment',

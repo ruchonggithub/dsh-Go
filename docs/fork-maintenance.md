@@ -3,7 +3,7 @@
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
 魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
-当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-3`。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-4`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -145,6 +145,7 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 - `app/lib/state/agents_state.dart` + `app/lib/ui/agents/subagent_model_button.dart`：谱系节点读取会话投影 `nextModel` 并在行下显示模型/已确认的思考深度。可继续（continuable）子代理点击后复用现有模型选择器，确认回执后更新并刷新会话；一次性或外部子代理只读。
 - `app/lib/ui/chat/chat_screen.dart`：可继续子智能体的手机会话底栏恢复模型胶囊，一次性子代理隐藏切换入口；宽屏顶栏的模型胶囊同样接入正确路由。
 - 内置 DSH 0.3.0-rc.2 已有该端点，远程插件 0.6.11+ 也转发它；无需升级运行时或改原生桥。旧主机缺少端点时保持原错误，不猜测或改用其他模型接口。
+- `packages/dsh_remote/lib/src/carrier/remote_endpoints.dart`：`subagents/selectModelByUser` 必须同时存在于 `harnessRemoteAllowlist`，否则 `RemoteTunnelCarrier._call` 会在发请求前返回本地 `METHOD_NOT_ALLOWED`（文案为 not available over ds-harness-remote）。发版前用 `relocated_endpoints_test.dart` 核对该写端点确实跨过远程通道并保留请求参数。
 
 ## 3. 合并后的验证
 
