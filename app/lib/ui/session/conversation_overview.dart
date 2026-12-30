@@ -563,6 +563,7 @@ class _Basics extends ConsumerWidget {
     showModelSheet(
       context,
       current: current,
+      teamSessionId: sessionId,
       onSelected: (selection) {
         if (!identical(ref.read(modelSelectionScopeProvider), scope) ||
             !identical(ref.read(activeConnectionProvider).value?.client, client) ||

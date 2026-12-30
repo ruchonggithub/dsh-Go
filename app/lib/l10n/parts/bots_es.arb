@@ -442,5 +442,9 @@
   "botsTeamModeTurnOff": "Desactivar modo equipo",
   "botsTeamModeOffDone": "Modo equipo desactivado. Se conservan compañeros y tareas",
   "botsTeamModeFailed": "No se pudo cambiar. Inténtalo de nuevo",
-  "botsTeamModeUnsupported": "Esta conexión aún no admite cambiar el modo equipo"
+  "botsTeamModeUnsupported": "Esta conexión aún no admite cambiar el modo equipo",
+  "botsTeamModeSwitch": "Usar miembros del equipo",
+  "botsTeamModeDisableTitle": "¿Desactivar los miembros del equipo?",
+  "botsTeamModeDisableBody": "Al desactivarlo, el agente principal deja de usar las herramientas de tareas compartidas y las instrucciones de coordinación del equipo. Los compañeros y tareas existentes se conservan. Puede afectar la reutilización de caché y aumentar el uso de tokens y los costos.",
+  "botsTeamModeDefaultFailed": "Se cambió en esta conversación, pero no se pudo confirmar que se guardara el valor predeterminado para las nuevas"
 }

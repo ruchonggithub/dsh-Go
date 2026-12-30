@@ -15,6 +15,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../../l10n/l10n.dart';
 import '../../state/models_state.dart';
 import '../../state/settings_state.dart';
+import '../agents/team_mode_switch.dart';
 import '../common/app_sheet.dart';
 import '../common/edge_fade.dart';
 import '../common/empty_view.dart';
@@ -71,10 +72,13 @@ String effortLabel(String id, [String? fallback]) => switch (id) {
 /// The model in a phone's open composer: a plain pill beside the +, the same weight as
 /// it, saying what this message goes out with and a tap from changing it.
 class ComposerModelPill extends ConsumerWidget {
-  const ComposerModelPill({super.key, required this.selection, required this.onSelected});
+  const ComposerModelPill({super.key, required this.selection, required this.onSelected, this.teamSessionId});
 
   final ModelSelection? selection;
   final ValueChanged<ModelSelection> onSelected;
+
+  /// The conversation whose model sheet this is; null on screens without one.
+  final String? teamSessionId;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -86,7 +90,7 @@ class ComposerModelPill extends ConsumerWidget {
     final label = effort == null ? name : '$name ${effortLabel(effort)}';
     void open() {
       Composer.prepareFooterAction(context);
-      showModelSheet(context, current: effective, onSelected: onSelected);
+      showModelSheet(context, current: effective, onSelected: onSelected, teamSessionId: teamSessionId);
     }
 
     return ComposerFootPill(
@@ -162,12 +166,21 @@ class ComposerFootPill extends StatelessWidget {
 /// ✦ 和 ⌄。给多宽由顶栏量了再定([ChatHeader]),胶囊自己不猜屏宽:它的
 /// 最小固有宽度是「完整模型名、不带深度」,最大固有宽度是「名字加深度」。
 class ModelChip extends ConsumerWidget {
-  const ModelChip({super.key, required this.selection, required this.onSelected, this.grouped = false});
+  const ModelChip({
+    super.key,
+    required this.selection,
+    required this.onSelected,
+    this.grouped = false,
+    this.teamSessionId,
+  });
 
   /// 当前生效的选择;null 时显示目录默认值。
   final ModelSelection? selection;
   final ValueChanged<ModelSelection> onSelected;
   final bool grouped;
+
+  /// The conversation whose model sheet this is; null on screens without one.
+  final String? teamSessionId;
 
   // The chevron's glyph carries ~4 of its own air on the right: 12 + 0 on
   // the left reads the same as 8 + 4 on the right.
@@ -190,7 +203,7 @@ class ModelChip extends ConsumerWidget {
     final scramble = AppMotion.textScramble(context);
     final em = MediaQuery.textScalerOf(context).scale(13);
     final style = theme.textTheme.labelMedium?.copyWith(fontSize: 13);
-    void open() => showModelSheet(context, current: effective, onSelected: onSelected);
+    void open() => showModelSheet(context, current: effective, onSelected: onSelected, teamSessionId: teamSessionId);
     final chipLabel = scramble
         ? _ChipLabel(
             gap: 5,
@@ -470,11 +483,17 @@ Future<void> showModelSheet(
   required ModelSelection? current,
   required ValueChanged<ModelSelection> onSelected,
   bool confirmSelection = false,
+  String? teamSessionId,
 }) {
   return showAppSheet<void>(
     context,
     isScrollControlled: true,
-    builder: (context) => _ModelSheet(current: current, onSelected: onSelected, confirmSelection: confirmSelection),
+    builder: (context) => _ModelSheet(
+      current: current,
+      onSelected: onSelected,
+      confirmSelection: confirmSelection,
+      teamSessionId: teamSessionId,
+    ),
   );
 }
 
@@ -495,11 +514,20 @@ Future<void> showModelSheet(
 ///
 /// 渠道条只是筛选,不改当前选择;打开时停在当前模型所在的渠道。
 class _ModelSheet extends ConsumerStatefulWidget {
-  const _ModelSheet({required this.current, required this.onSelected, required this.confirmSelection});
+  const _ModelSheet({
+    required this.current,
+    required this.onSelected,
+    required this.confirmSelection,
+    this.teamSessionId,
+  });
 
   final ModelSelection? current;
   final ValueChanged<ModelSelection> onSelected;
   final bool confirmSelection;
+
+  /// The conversation the sheet was opened from; that conversation is asked
+  /// even if another one is selected while the sheet stays up.
+  final String? teamSessionId;
 
   @override
   ConsumerState<_ModelSheet> createState() => _ModelSheetState();
@@ -615,6 +643,8 @@ class _ModelSheetState extends ConsumerState<_ModelSheet> {
           mainAxisSize: MainAxisSize.min,
           children: [
             SheetTitleBar(catalog == null ? l10n.viewModelSelect : readListHeading(l10n.viewModelSelect, view.status)),
+            if (active)
+              if (widget.teamSessionId case final sessionId?) TeamModeSwitch(sessionId: sessionId),
             if (active && catalog != null && !view.readOnly && officialCatalogUnavailable(catalog))
               TextButton.icon(
                 onPressed: () => ref.invalidate(modelCatalogProvider),

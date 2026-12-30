@@ -292,6 +292,35 @@ Future<bool> setTeamMode(DshClient client, String leadId, {required bool enabled
   return result != null;
 }
 
+/// Whether [leadId] has already recorded a model request. Null when the Host
+/// cannot give the projection, so the switch waits instead of asking to confirm
+/// a conversation it cannot inspect.
+Future<bool?> teamModeHasModelRequest(DshClient client, String leadId) async {
+  try {
+    final projections = await client.projections(leadId);
+    if (projections == null) return null;
+    final selection = projections.values['modelSelection'];
+    if (selection is! Map) return null;
+    return selection['lastUsed'] != null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// Remembers [enabled] for new conversations through the Host's `agent-team`
+/// settings namespace. The current conversation already changed; a failed
+/// default save is reported separately so it is never shown as rolled back.
+Future<bool> saveTeamModeDefault(DshClient client, bool enabled) async {
+  try {
+    final section = await client.settingsSection('agent-team');
+    if (section == null) return true;
+    await client.setSetting('agent-team', const ['defaultEnabled'], enabled, expectedRevision: section.revision);
+    return true;
+  } catch (_) {
+    return false;
+  }
+}
+
 /// The Agent Teams bundle of DSH 0.2 (Team service, tools and the official
 /// panel). DSH 0.3 has no such bundle: every root carries the projection, with
 /// [TeamSnapshot.enabled] saying whether the conversation uses it.

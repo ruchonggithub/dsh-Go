@@ -1827,6 +1827,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
       context,
       current: selection ?? ref.read(currentModelCatalogProvider)?.defaultSelection,
       onSelected: _modelTarget(),
+      teamSessionId: sessionId,
     );
   }
 
@@ -2358,6 +2359,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                           selection: sessionId == null ? pendingModel : chat?.model,
                           onSelected: _modelTarget(),
                           grouped: true,
+                          teamSessionId: sessionId,
                         ),
                 ),
                 palette: ListenableBuilder(
@@ -2677,6 +2679,7 @@ class _ChatScreenState extends ConsumerState<ChatScreen> with WidgetsBindingObse
                               ? ComposerModelPill(
                                   selection: sessionId == null ? pendingModel : chat?.model,
                                   onSelected: _modelTarget(),
+                                  teamSessionId: sessionId,
                                 )
                               : null,
                           tray: ComposerTrayStack.maybe(

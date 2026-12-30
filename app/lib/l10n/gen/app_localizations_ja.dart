@@ -5817,6 +5817,19 @@ class L10nJa extends L10n {
   String get botsTeamModeUnsupported => 'この接続ではまだチームモードを切り替えられません';
 
   @override
+  String get botsTeamModeSwitch => 'チームメンバーを使う';
+
+  @override
+  String get botsTeamModeDisableTitle => 'チームメンバーをオフにしますか？';
+
+  @override
+  String get botsTeamModeDisableBody =>
+      'オフにすると、リーダーエージェントは共有タスクツールとチーム調整の指示を使わなくなります。既存のチームメンバーとタスクは残ります。キャッシュの再利用に影響し、トークンの使用量とコストが増える場合があります。';
+
+  @override
+  String get botsTeamModeDefaultFailed => 'この会話では切り替えましたが、新しい会話の既定値を保存できたか確認できませんでした';
+
+  @override
   String get brandXiaomi => 'Xiaomi / Redmi';
 
   @override

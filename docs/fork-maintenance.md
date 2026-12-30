@@ -3,7 +3,7 @@
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
 魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
-当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-4`。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-5`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -146,6 +146,12 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 - `app/lib/ui/chat/chat_screen.dart`：可继续子智能体的手机会话底栏恢复模型胶囊，一次性子代理隐藏切换入口；宽屏顶栏的模型胶囊同样接入正确路由。
 - 内置 DSH 0.3.0-rc.2 已有该端点，远程插件 0.6.11+ 也转发它；无需升级运行时或改原生桥。旧主机缺少端点时保持原错误，不猜测或改用其他模型接口。
 - `packages/dsh_remote/lib/src/carrier/remote_endpoints.dart`：`subagents/selectModelByUser` 必须同时存在于 `harnessRemoteAllowlist`，否则 `RemoteTunnelCarrier._call` 会在发请求前返回本地 `METHOD_NOT_ALLOWED`（文案为 not available over ds-harness-remote）。发版前用 `relocated_endpoints_test.dart` 核对该写端点确实跨过远程通道并保留请求参数。
+
+### 2.10 根会话的团队成员开关
+
+- `app/lib/ui/agents/team_mode_switch.dart` + `app/lib/ui/chat/model_sheet.dart`：根会话的模型与推理弹层提供「使用团队成员」开关；仅根会话且 `agentTeam` 投影存在时显示（`enabled=false` 也显示），子会话隐藏。冷会话不依赖 `session/list` 的投影提示，由 `teamProvider` 按需读取 `session/projections` 并跟随 `session/control` 回显保存值，不做乐观翻转。
+- `app/lib/state/agents_state.dart`：会话模式走 `agentTeams/setEnabled {agentId, enabled}`；关闭前按当前投影的 `modelSelection.lastUsed` 判断是否有过模型请求，有则先确认；无法读取请求历史时不切换。会话成功后通过 `settings/describe` 的 revision 调用 `settings/mutate` 保存 `agent-team` 的 `defaultEnabled`，只影响新会话。当前会话已切换但默认值保存失败时保留会话状态并单独提示，不回滚。
+- `app/lib/ui/chat/chat_screen.dart` + `app/lib/ui/session/conversation_overview.dart`：模型弹层传入打开时所属会话 id，切换和确认针对该根会话；其他非会话模型选择入口不显示团队开关。远程插件 0.6.13 已放行 `agentTeams/setEnabled` 与 `settings/mutate`，无需改远程白名单或内置运行时。
 
 ## 3. 合并后的验证
 

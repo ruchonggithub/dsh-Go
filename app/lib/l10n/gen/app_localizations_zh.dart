@@ -5807,6 +5807,18 @@ class L10nZh extends L10n {
   String get botsTeamModeUnsupported => '这条连接还切换不了团队模式';
 
   @override
+  String get botsTeamModeSwitch => '使用团队成员';
+
+  @override
+  String get botsTeamModeDisableTitle => '确认关闭团队成员？';
+
+  @override
+  String get botsTeamModeDisableBody => '关闭后，主智能体将停止使用共享任务工具和团队协调指令。已有队友和任务会保留；后续可能影响缓存复用，增加 token 用量与开销。';
+
+  @override
+  String get botsTeamModeDefaultFailed => '本次会话已切换，但未能确认新对话的默认设置已保存';
+
+  @override
   String get brandXiaomi => '小米 / Redmi';
 
   @override
