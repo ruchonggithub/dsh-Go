@@ -15,7 +15,9 @@ import 'package:dsh_app/ui/shell/drawer/folder_header.dart';
 import 'package:dsh_app/ui/shell/drawer/selection_bars.dart';
 import 'package:dsh_app/ui/shell/drawer/session_tile.dart';
 import 'package:dsh_app/ui/shell/home_shell.dart';
+import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -23,6 +25,48 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../shell/golden_harness.dart';
 import '../workspace/support.dart';
 import 'support.dart';
+
+class _ForkHost extends DrawerHost {
+  bool failFork = false;
+  int _forks = 0;
+
+  @override
+  Future<RpcResult> call(String endpoint, Map<String, Object?> args, {Duration? timeout}) async {
+    if (endpoint != 'session/fork' && endpoint != 'session/rename') {
+      return super.call(endpoint, args, timeout: timeout);
+    }
+    calls.add((endpoint, args));
+    final request = args['request']! as Map;
+    if (endpoint == 'session/fork') {
+      if (failFork) {
+        return const RpcError(DshRemoteException('session/fork-unavailable', 'no completed turn'));
+      }
+      final source = sessions.singleWhere((row) => row['sessionId'] == request['sessionId']);
+      final title = ((source['projections'] as Map)['values'] as Map)['title'];
+      final id = 'fork-${++_forks}';
+      sessions.insert(0, {
+        'sessionId': id,
+        'updatedAt': sampleNow.millisecondsSinceEpoch + _forks * 1000,
+        'running': false,
+        'blank': false,
+        'agentAvailable': false,
+        'projections': {
+          'kind': 'hints',
+          'asOfSeq': 2,
+          'values': {'title': title},
+        },
+      });
+      return RpcOk({'sessionId': id});
+    }
+    final row = sessions.singleWhere((row) => row['sessionId'] == request['sessionId']);
+    row['projections'] = {
+      'kind': 'hints',
+      'asOfSeq': 3,
+      'values': {'title': request['title']},
+    };
+    return RpcOk({'title': request['title'], 'seq': 3});
+  }
+}
 
 Future<void> _settle(WidgetTester tester) async {
   await tester.pump();
@@ -34,9 +78,10 @@ Future<(DrawerHost, ProviderContainer)> _start(
   WidgetTester tester, {
   Map<String, Object> prefs = const {},
   Map<String, PendingKind> pending = const {},
+  DrawerHost? host,
 }) async {
   SharedPreferences.setMockInitialValues(prefs);
-  final host = DrawerHost();
+  host ??= DrawerHost();
   final midnight = DateTime(DateTime.now().year, DateTime.now().month, DateTime.now().day);
   host.seedSession('s1', '修复登录按钮', midnight.add(const Duration(seconds: 3)), running: true);
   host.seedSession('s2', '深色模式', midnight.add(const Duration(seconds: 2)));
@@ -216,5 +261,73 @@ void main() {
     await tester.tap(find.byType(DoneButton));
     await _settle(tester);
     expect(container.read(drawerSelectionProvider), isNull);
+  });
+
+  testWidgets('long-press menu copies the session id without writing to the host', (tester) async {
+    final (host, container) = await _start(tester);
+    final copied = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(
+      () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(SystemChannels.platform, null),
+    );
+
+    await tester.longPress(_tile('深色模式'));
+    await _settle(tester);
+    expect(find.text('复制 Session ID'), findsOneWidget);
+    await tester.tap(find.text('复制 Session ID'));
+    await _settle(tester);
+
+    expect(copied, ['s2']);
+    expect(find.text('已复制'), findsOneWidget);
+    expect(container.read(currentSessionProvider), 's2');
+    expect(host.argsOf('session/rename'), isEmpty);
+    expect(host.argsOf('workspace/archiveSession'), isEmpty);
+  });
+
+  testWidgets('long-press menu forks at the latest completed turn without changing selection', (tester) async {
+    final host = _ForkHost();
+    final (_, container) = await _start(tester, host: host);
+
+    await tester.longPress(_tile('深色模式'));
+    await _settle(tester);
+    expect(find.text('分叉会话'), findsOneWidget);
+    expect(find.text('复制 Session ID'), findsOneWidget);
+    await tester.tap(find.text('分叉会话'));
+    await _settle(tester);
+
+    expect(host.argsOf('session/fork'), [
+      {
+        'request': {'sessionId': 's2'},
+      },
+    ]);
+    expect(host.argsOf('session/rename'), [
+      {
+        'request': {'sessionId': 'fork-1', 'title': '深色模式 (1)'},
+      },
+    ]);
+    expect(container.read(currentSessionProvider), 's2');
+    expect(_tile('深色模式 (1)'), findsOneWidget);
+    expect(find.text('已创建分叉会话'), findsOneWidget);
+  });
+
+  testWidgets('a refused fork keeps the selection and reports the refusal', (tester) async {
+    final host = _ForkHost()..failFork = true;
+    final (_, container) = await _start(tester, host: host);
+
+    await tester.longPress(_tile('深色模式'));
+    await _settle(tester);
+    await tester.tap(find.text('分叉会话'));
+    await _settle(tester);
+
+    expect(host.argsOf('session/fork'), hasLength(1));
+    expect(host.argsOf('session/rename'), isEmpty);
+    expect(container.read(currentSessionProvider), 's2');
+    expect(_tile('深色模式'), findsOneWidget);
+    expect(find.textContaining('分叉失败'), findsOneWidget);
   });
 }

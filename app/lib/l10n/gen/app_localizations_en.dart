@@ -30114,6 +30114,15 @@ class L10nEn extends L10n {
   String get autoResumeUntitled => 'Untitled session';
 
   @override
+  String get shellCopySessionId => 'Copy session ID';
+
+  @override
+  String get shellForkSession => 'Fork session';
+
+  @override
+  String get shellForkedSession => 'Fork created';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

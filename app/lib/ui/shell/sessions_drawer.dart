@@ -8,6 +8,7 @@ import 'package:dsh_client/dsh_client.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../remote/agent_engine_bar.dart';
@@ -20,6 +21,7 @@ import '../../runtime/runtime_state.dart';
 import '../../runtime/local_footprint.dart';
 import '../../state/agent_backend_state.dart';
 import '../../state/bots_state.dart';
+import '../../state/chat_error_text.dart';
 import '../../state/connection_state.dart';
 import '../../state/engine_control.dart';
 import '../../state/hosts_state.dart';
@@ -37,6 +39,7 @@ import '../chat/media/media_format.dart' show chatTitleShown;
 import '../companion/companion_drawer_row.dart';
 import '../companion/companion_page.dart';
 import '../common/app_sheet.dart';
+import '../common/brief_notice.dart';
 import '../common/empty_view.dart';
 import '../common/pressable.dart';
 import '../common/scroll_edge_fade.dart';
@@ -643,6 +646,16 @@ class DrawerSessionList extends ConsumerWidget {
                       onTap: () => Navigator.pop(sheet, 'rename'),
                     ),
                     ListTile(
+                      leading: const Icon(AppIcons.fork),
+                      title: Text(context.l10n.shellForkSession),
+                      onTap: () => Navigator.pop(sheet, 'fork'),
+                    ),
+                    ListTile(
+                      leading: const Icon(AppIcons.copy),
+                      title: Text(context.l10n.shellCopySessionId),
+                      onTap: () => Navigator.pop(sheet, 'copyId'),
+                    ),
+                    ListTile(
                       leading: const Icon(AppIcons.moveToFolder),
                       title: Text(inFolder ? context.l10n.shellMoveToOtherFolder : context.l10n.shellMoveToFolder),
                       onTap: () => Navigator.pop(sheet, 'folder'),
@@ -724,6 +737,11 @@ class DrawerSessionList extends ConsumerWidget {
         } catch (_) {
           messenger?.showSnackBar(SnackBar(content: Text(appL10n.shellRenameFailed)));
         }
+      case 'copyId':
+        await Clipboard.setData(ClipboardData(text: s.sessionId));
+        if (context.mounted) messenger?.showBriefNotice(appL10n.commonCopied);
+      case 'fork':
+        await _forkSession(context, ref, s);
       case 'delete':
         if (deletionOwner != null && deletionOwner.isCurrent(ref)) {
           await deleteSessionsFlow(context, ref, [s.sessionId], owner: deletionOwner);
@@ -734,6 +752,34 @@ class DrawerSessionList extends ConsumerWidget {
             s.sessionId,
           ], s.running ? appL10n.shellChatStoppedArchived(title) : appL10n.shellChatArchived(title)),
         );
+    }
+  }
+
+  Future<void> _forkSession(BuildContext context, WidgetRef ref, SessionSummary s) async {
+    final client = ref.read(activeConnectionProvider).value?.client;
+    final host = ref.read(activeHostProvider);
+    if (client == null) return;
+    bool current() =>
+        identical(ref.read(activeConnectionProvider).value?.client, client) &&
+        ref.read(activeHostProvider) == host;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    try {
+      final taken = {
+        for (final row in ref.read(sessionsProvider.notifier).allSessions)
+          if (row.title case final title? when title.trim().isNotEmpty) title.trim(),
+      };
+      await client.forkLatest(s.sessionId, sourceTitle: s.title, takenTitles: taken);
+      if (!current()) return;
+      unawaited(ref.read(sessionsProvider.notifier).refresh());
+      if (context.mounted) messenger?.showBriefNotice(appL10n.shellForkedSession);
+    } catch (error) {
+      if (!current() || !context.mounted) return;
+      final failure = chatError(error, action: appL10n.stateChatBranchFailed);
+      messenger?.showSnackBar(
+        SnackBar(
+          content: Text(failure.detail == null ? failure.text : '${failure.text}\n${failure.detail}'),
+        ),
+      );
     }
   }
 

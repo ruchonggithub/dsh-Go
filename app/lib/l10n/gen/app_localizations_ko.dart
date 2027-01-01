@@ -28832,6 +28832,15 @@ class L10nKo extends L10n {
   String get autoResumeUntitled => '제목 없는 세션';
 
   @override
+  String get shellCopySessionId => '세션 ID 복사';
+
+  @override
+  String get shellForkSession => '세션 분기';
+
+  @override
+  String get shellForkedSession => '분기 세션을 만들었어요';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

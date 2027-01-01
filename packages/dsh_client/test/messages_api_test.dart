@@ -257,6 +257,28 @@ void main() {
       expect(carrier.calls[4].$2, {'sessionId': 'child', 'title': '我改过的标题 (1)'});
     });
 
+    test('forkLatest omits atSeq and increments the source title, skipping taken numbers', () async {
+      final outcome = await client.forkLatest(
+        'src',
+        sourceTitle: '我改过的标题',
+        takenTitles: {'我改过的标题 (1)', '我改过的标题 (2)'},
+      );
+      expect(outcome.sessionId, 'child');
+      expect(outcome.title, '我改过的标题 (3)');
+      expect(outcome.leftQueued, 0);
+      expect(outcome.queueStateUnknown, isFalse);
+      expect(carrier.calls[0].$2, {'sessionId': 'src'});
+      expect(carrier.calls[1].$2, {'sessionId': 'child', 'title': '我改过的标题 (3)'});
+      expect(carrier.endpoints, ['session/fork', 'session/rename']);
+    });
+
+    test('forkLatest leaves automatic titling alone when the source has no durable title', () async {
+      final outcome = await client.forkLatest('src', sourceTitle: '  ');
+      expect(outcome.sessionId, 'child');
+      expect(outcome.title, isNull);
+      expect(carrier.endpoints, ['session/fork']);
+    });
+
     test('a fork without a title keeps automatic titling', () async {
       childProjections();
       final outcome = await client.forkAt('src', 2, sourceTitle: '测试标题');

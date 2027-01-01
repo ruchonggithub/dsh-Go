@@ -310,5 +310,8 @@
   "autoResumeResumed": "이어서 진행 중",
   "autoResumeUnflushed": "복구되었지만 마지막 출력 일부가 저장되지 않았을 수 있어요",
   "autoResumeFailedItem": "복구하지 못했어요",
-  "autoResumeUntitled": "제목 없는 세션"
+  "autoResumeUntitled": "제목 없는 세션",
+  "shellCopySessionId": "세션 ID 복사",
+  "shellForkSession": "세션 분기",
+  "shellForkedSession": "분기 세션을 만들었어요"
 }

@@ -52457,6 +52457,24 @@ abstract class L10n {
   /// **'未命名会话'**
   String get autoResumeUntitled;
 
+  /// No description provided for @shellCopySessionId.
+  ///
+  /// In zh, this message translates to:
+  /// **'复制 Session ID'**
+  String get shellCopySessionId;
+
+  /// No description provided for @shellForkSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'分叉会话'**
+  String get shellForkSession;
+
+  /// No description provided for @shellForkedSession.
+  ///
+  /// In zh, this message translates to:
+  /// **'已创建分叉会话'**
+  String get shellForkedSession;
+
   /// No description provided for @skydiveTitle.
   ///
   /// In zh, this message translates to:

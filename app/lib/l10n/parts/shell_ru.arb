@@ -310,5 +310,8 @@
   "autoResumeResumed": "Возобновлена",
   "autoResumeUnflushed": "Восстановлена, но самый последний вывод мог не сохраниться",
   "autoResumeFailedItem": "Не удалось восстановить",
-  "autoResumeUntitled": "Безымянная сессия"
+  "autoResumeUntitled": "Безымянная сессия",
+  "shellCopySessionId": "Копировать ID сессии",
+  "shellForkSession": "Ответвить сессию",
+  "shellForkedSession": "Ответвлённая сессия создана"
 }

@@ -3,7 +3,7 @@
 本仓库是 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go)（`origin`），
 上游是 [ccch1mneyyy/dsh-go](https://github.com/ccch1mneyyy/dsh-go)（`upstream`）。
 魔改分支是 **`local`**（默认分支），保留不删；`upstream` 只镜像上游 `main`，不承载 fork 改动，也不往上游推。
-当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-5`。
+当前基线：上游 `9a2c6fe1f`（2.3.3），fork `2.3.3-6`。
 
 本文写给换一台电脑后的维护者/AI：按这里的顺序可以重复做
 「拉上游 → 合并到 fork 分支 → 解冲突 → 验证 → 升版本 → 长期签名打包 → 发布」。
@@ -152,6 +152,12 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 - `app/lib/ui/agents/team_mode_switch.dart` + `app/lib/ui/chat/model_sheet.dart`：根会话的模型与推理弹层提供「使用团队成员」开关；仅根会话且 `agentTeam` 投影存在时显示（`enabled=false` 也显示），子会话隐藏。冷会话不依赖 `session/list` 的投影提示，由 `teamProvider` 按需读取 `session/projections` 并跟随 `session/control` 回显保存值，不做乐观翻转。
 - `app/lib/state/agents_state.dart`：会话模式走 `agentTeams/setEnabled {agentId, enabled}`；关闭前按当前投影的 `modelSelection.lastUsed` 判断是否有过模型请求，有则先确认；无法读取请求历史时不切换。会话成功后通过 `settings/describe` 的 revision 调用 `settings/mutate` 保存 `agent-team` 的 `defaultEnabled`，只影响新会话。当前会话已切换但默认值保存失败时保留会话状态并单独提示，不回滚。
 - `app/lib/ui/chat/chat_screen.dart` + `app/lib/ui/session/conversation_overview.dart`：模型弹层传入打开时所属会话 id，切换和确认针对该根会话；其他非会话模型选择入口不显示团队开关。远程插件 0.6.13 已放行 `agentTeams/setEnabled` 与 `settings/mutate`，无需改远程白名单或内置运行时。
+
+### 2.11 会话长按菜单：复制 Session ID 与分叉
+
+- `app/lib/ui/shell/sessions_drawer.dart`：会话长按菜单在「重命名」下新增「分叉会话」，随后是「复制 Session ID」。复制直接写入当前行的 `sessionId` 并提示已复制，不发 RPC；分叉沿用桌面版的行菜单语义：不改变当前选择，成功刷新列表并提示「已创建分叉会话」，失败保留原状态并在 Snackbar 显示原因及原始错误。
+- `packages/dsh_client/lib/src/messages_api.dart`：`forkLatest` 调用 `session/fork` 且省略 `atSeq`，由 Host 取最近已完成轮次（运行中的新轮次和排队输入不会带入），并自动挂到源会话所属工作区；请求沿用 Host 默认迁移策略，以兼容旧主机。子会话标题按源会话的 durable title 递增 `(n)`，从当前会话列表收集已占用标题并跳过冲突；没有可继承标题时保留自动命名。标题更新失败不否定已创建的子会话。
+- 回归：`app/test/drawer/drawer_flows_test.dart` 覆盖复制 ID、分叉不切换当前会话与拒绝保持；`packages/dsh_client/test/messages_api_test.dart` 覆盖省略 `atSeq`、标题编号避让和自动命名。`session/fork` 与 `session/rename` 均已在远程允许列表。
 
 ## 3. 合并后的验证
 

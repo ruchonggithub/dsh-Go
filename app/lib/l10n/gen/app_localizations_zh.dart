@@ -28683,6 +28683,15 @@ class L10nZh extends L10n {
   String get autoResumeUntitled => '未命名会话';
 
   @override
+  String get shellCopySessionId => '复制 Session ID';
+
+  @override
+  String get shellForkSession => '分叉会话';
+
+  @override
+  String get shellForkedSession => '已创建分叉会话';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

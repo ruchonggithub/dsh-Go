@@ -28781,6 +28781,15 @@ class L10nJa extends L10n {
   String get autoResumeUntitled => '無題のセッション';
 
   @override
+  String get shellCopySessionId => 'セッション ID をコピー';
+
+  @override
+  String get shellForkSession => 'セッションを分岐';
+
+  @override
+  String get shellForkedSession => '分岐セッションを作成しました';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

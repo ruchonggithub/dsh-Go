@@ -30489,6 +30489,15 @@ class L10nEs extends L10n {
   String get autoResumeUntitled => 'Sesión sin título';
 
   @override
+  String get shellCopySessionId => 'Copiar ID de la sesión';
+
+  @override
+  String get shellForkSession => 'Bifurcar sesión';
+
+  @override
+  String get shellForkedSession => 'Bifurcación creada';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

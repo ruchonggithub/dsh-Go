@@ -355,5 +355,8 @@
   "autoResumeResumed": "Picked up",
   "autoResumeUnflushed": "Back, though its last output may not have been saved",
   "autoResumeFailedItem": "Couldn’t be recovered",
-  "autoResumeUntitled": "Untitled session"
+  "autoResumeUntitled": "Untitled session",
+  "shellCopySessionId": "Copy session ID",
+  "shellForkSession": "Fork session",
+  "shellForkedSession": "Fork created"
 }

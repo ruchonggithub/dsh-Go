@@ -310,5 +310,8 @@
   "autoResumeResumed": "再開済み",
   "autoResumeUnflushed": "復旧済み（末尾の出力が保存されていない可能性があります）",
   "autoResumeFailedItem": "復旧できませんでした",
-  "autoResumeUntitled": "無題のセッション"
+  "autoResumeUntitled": "無題のセッション",
+  "shellCopySessionId": "セッション ID をコピー",
+  "shellForkSession": "セッションを分岐",
+  "shellForkedSession": "分岐セッションを作成しました"
 }

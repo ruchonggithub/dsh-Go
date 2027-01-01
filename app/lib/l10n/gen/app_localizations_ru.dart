@@ -31376,6 +31376,15 @@ class L10nRu extends L10n {
   String get autoResumeUntitled => 'Безымянная сессия';
 
   @override
+  String get shellCopySessionId => 'Копировать ID сессии';
+
+  @override
+  String get shellForkSession => 'Ответвить сессию';
+
+  @override
+  String get shellForkedSession => 'Ответвлённая сессия создана';
+
+  @override
   String get skydiveTitle => 'Skydive';
 
   @override

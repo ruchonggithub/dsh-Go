@@ -150,6 +150,37 @@ extension MessageActions on DshClient {
     int atSeq, {
     String? sourceTitle,
     bool bumpTitle = true,
+  }) => _fork(sessionId, atSeq: atSeq, sourceTitle: sourceTitle, bumpTitle: bumpTitle);
+
+  /// The conversation-row action: `session/fork` at the latest completed turn
+  /// (omitting `atSeq`), then the source title's next free fork number. The
+  /// Host attaches the child to the source workspace; selection stays put.
+  Future<ForkOutcome> forkLatest(
+    String sessionId, {
+    String? sourceTitle,
+    Set<String> takenTitles = const {},
+  }) async {
+    final child = await forkSession(sessionId);
+    final title = sourceTitle?.trim();
+    if (title == null || title.isEmpty) return ForkOutcome(child);
+    var desired = bumpedForkTitle(title);
+    while (takenTitles.contains(desired)) {
+      desired = bumpedForkTitle(desired);
+    }
+    try {
+      final renamed = await renameSession(child, desired);
+      return ForkOutcome(child, title: renamed);
+    } catch (_) {
+      // The fork exists; report the id without inventing a title it did not get.
+      return ForkOutcome(child);
+    }
+  }
+
+  Future<ForkOutcome> _fork(
+    String sessionId, {
+    int? atSeq,
+    String? sourceTitle,
+    bool bumpTitle = true,
   }) async {
     final child = await forkSession(sessionId, atSeq: atSeq);
     SessionProjections? projections;
