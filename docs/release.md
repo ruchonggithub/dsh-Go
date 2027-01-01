@@ -11,7 +11,7 @@ App 以 APK 分发、不上商店，更新靠 App 自己查 GitHub Releases、�
 每次正式打包交付，都在 [ruchonggithub/dsh-Go](https://github.com/ruchonggithub/dsh-Go/releases) 发一个 GitHub Release。下文的 R2、下载桶和内测通道是上游流程，本 fork 不部署到那些地址。
 
 - 提升 fork 的版本名，用同一套发布密钥构建 ARM64；确认包名、架构、递增构建号和签名后，再发布。
-- 从本次打包对应的提交创建 `v<版本名>` 标签。用 `tooling/release_assets.py --notes <说明> --delta-from 0` 生成 APK、`update.json` 和 `SHA256SUMS`，三项都上传到 Release。
+- 从本次打包对应的提交创建 `v<版本名>` 标签。用 `tooling/release_assets.py --notes <说明> --delta-from 3`（或 `--delta-apk <旧版 APK>`）生成全量 APK、增量补丁、`update.json` 和 `SHA256SUMS`；全量 APK、所有通过 60% 门槛的 `*.dshdelta`、`update.json` 和 `SHA256SUMS` 必须一起上传到 Release。
 - fork 的 `-N` 是正式修订号（例如 `1.2.0-12`），在 GitHub 上发布为正式版、设为 Latest，不标成 Pre-release。发布后核对 `releases/latest` 和 `releases/latest/download/update.json`。仅推送分支不会让 App 收到更新。
 
 ## 资产约定

@@ -159,6 +159,12 @@ l10n 的 `hubAboutForkRepository` / `hubAboutForkAuthor` / `hubAboutForkDescript
 - `packages/dsh_client/lib/src/messages_api.dart`：`forkLatest` 调用 `session/fork` 且省略 `atSeq`，由 Host 取最近已完成轮次（运行中的新轮次和排队输入不会带入），并自动挂到源会话所属工作区；请求沿用 Host 默认迁移策略，以兼容旧主机。子会话标题按源会话的 durable title 递增 `(n)`，从当前会话列表收集已占用标题并跳过冲突；没有可继承标题时保留自动命名。标题更新失败不否定已创建的子会话。
 - 回归：`app/test/drawer/drawer_flows_test.dart` 覆盖复制 ID、分叉不切换当前会话与拒绝保持；`packages/dsh_client/test/messages_api_test.dart` 覆盖省略 `atSeq`、标题编号避让和自动命名。`session/fork` 与 `session/rename` 均已在远程允许列表。
 
+### 2.12 全量与增量一起发布
+
+- 新版本必须同时发布全量 APK、匹配的 `.dshdelta` 增量补丁、`update.json` 和 `SHA256SUMS`；不要再用 `--delta-from 0`。发版时运行 `python tooling/release_assets.py --notes <说明> --delta-from 3`，本机没有 `gh` CLI 时可重复传 `--delta-apk dist/dsh-go-<旧版本>-arm64.apk`（脚本仍按 60% 上限筛选，并把补丁写进 `SHA256SUMS` 与 `update.json` 的 `patches.arm64`）。
+- GitHub Release 必须上传 `SHA256SUMS` 中列出的全部文件；`update.json` 的 `patches.arm64` 每项要有 `from`（旧 APK 的 SHA-256）、`fromVersion`、`name`、`size`、`sha256`。发布后核对 `releases/latest/download/update.json`、对应补丁附件与公开镜像都能取到。旧客户端不认识 `patches` 会照常下全量包；补丁应用或校验失败时也会自动回退全量包。
+- `2.3.3-5` 及之前的 fork 发布曾用 `--delta-from 0`，导致清单没有补丁；`v2.3.3-6` 已补发从 `2.3.3-3/4/5` 升上来的增量补丁。以后按本节执行。
+
 ## 3. 合并后的验证
 
 ```bash
